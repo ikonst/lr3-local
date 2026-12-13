@@ -47,10 +47,10 @@ class LitterRobotProxy:
     """Bidirectional UDP proxy that transparently forwards and parses Litter-Robot packets.
 
     Socket layout mirrors the Litter-Robot 3 UDP protocol:
-    - server_socket (default UDP 2001): pretends to be dispatch.iothings.site:2001,
+    - server_socket (default UDP 2001): pretends to be dispatch.prod.iothings.site:2001,
       receiving datagrams from the Litter-Robot and sending upstream replies back to it.
     - robot_socket (default UDP 2000): pretends to be the Litter-Robot (source port 2000),
-      forwarding datagrams to upstream dispatch.iothings.site:2001 and receiving replies.
+      forwarding datagrams to upstream dispatch.prod.iothings.site:2001 and receiving replies.
     """
 
     def __init__(

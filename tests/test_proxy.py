@@ -69,7 +69,7 @@ def test_proxy_end_to_end_bidirectional_forwarding_and_state() -> None:
             server_port=0,  # ephemeral port
             robot_port=0,  # ephemeral port
             robot_ip="",  # auto-learn from incoming robot datagram
-            upstream_host="dispatch.iothings.site",
+            upstream_host="dispatch.prod.iothings.site",
             upstream_port=upstream_port,
             dns_server="127.0.0.1",
             dns_port=dns_port,

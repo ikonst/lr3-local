@@ -60,7 +60,7 @@ def _build_dns_response(
 
 
 def test_build_and_parse_a_record_and_cname_chain() -> None:
-    query = build_a_query("dispatch.iothings.site", 0x1234)
+    query = build_a_query("dispatch.prod.iothings.site", 0x1234)
     resp = _build_dns_response(query, ipv4="198.51.100.7", ttl=180, with_cname=True)
     ip, ttl = parse_a_response(resp, 0x1234)
     assert ip == "198.51.100.7"
@@ -68,7 +68,7 @@ def test_build_and_parse_a_record_and_cname_chain() -> None:
 
 
 def test_parse_response_errors() -> None:
-    query = build_a_query("dispatch.iothings.site", 0x4321)
+    query = build_a_query("dispatch.prod.iothings.site", 0x4321)
 
     with pytest.raises(DnsResolutionError, match="mismatch"):
         parse_a_response(_build_dns_response(query), 0x9999)
@@ -119,8 +119,8 @@ def test_async_resolver_caches_and_falls_back_on_transient_failure() -> None:
             assert server.query_count == 0
 
             # Hostname resolves via mock DNS server and is cached
-            ip1 = await resolver.resolve("dispatch.iothings.site")
-            ip2 = await resolver.resolve("dispatch.iothings.site")
+            ip1 = await resolver.resolve("dispatch.prod.iothings.site")
+            ip2 = await resolver.resolve("dispatch.prod.iothings.site")
             assert ip1 == "203.0.113.55"
             assert ip2 == "203.0.113.55"
             assert server.query_count == 1
@@ -128,7 +128,7 @@ def test_async_resolver_caches_and_falls_back_on_transient_failure() -> None:
             # Expire cache and simulate transient DNS outage -> keeps last known IP
             resolver._expires_at = time.monotonic() - 1
             server.fail = True
-            ip3 = await resolver.resolve("dispatch.iothings.site")
+            ip3 = await resolver.resolve("dispatch.prod.iothings.site")
             assert ip3 == "203.0.113.55"
             assert server.query_count == 2
         finally:

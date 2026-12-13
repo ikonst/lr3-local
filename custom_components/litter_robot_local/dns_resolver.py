@@ -1,6 +1,6 @@
 """Minimal async UDP DNS A-record resolver targeting a specific DNS server.
 
-Used so the proxy can resolve upstream hostnames (e.g. dispatch.iothings.site)
+Used so the proxy can resolve upstream hostnames (e.g. dispatch.prod.iothings.site)
 against an external resolver like 8.8.8.8 without being affected by a local DNS
 rewrite pointing that hostname to Home Assistant.
 """

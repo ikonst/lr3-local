@@ -1,14 +1,14 @@
 # Litter-Robot Local (Home Assistant Custom Integration)
 
-A local-push Home Assistant custom integration that acts as a transparent bidirectional UDP proxy for Litter-Robot 3 Connect devices, forwarding packets to the upstream server (`dispatch.iothings.site`) while exposing parsed device telemetry natively in Home Assistant — no MQTT broker or external script required.
+A local-push Home Assistant custom integration that acts as a transparent bidirectional UDP proxy for Litter-Robot 3 Connect devices, forwarding packets to the upstream server (`dispatch.prod.iothings.site`) while exposing parsed device telemetry natively in Home Assistant — no MQTT broker or external script required.
 
 ## How It Works
 
-1. Your local DNS server redirects `dispatch.iothings.site` to your Home Assistant host's IP.
+1. Your local DNS server redirects `dispatch.prod.iothings.site` to your Home Assistant host's IP.
 2. This integration binds two UDP sockets inside Home Assistant:
    - **Server port** (default `2001`): receives datagrams from the Litter-Robot and relays upstream replies back to the robot.
-   - **Robot port** (default `2000`): forwards datagrams to upstream `dispatch.iothings.site:2001` and receives replies.
-3. To avoid a DNS loop caused by the local DNS override, the integration resolves `dispatch.iothings.site` directly against an external DNS server (default `8.8.8.8`) using a built-in async UDP DNS resolver with TTL caching and stale-IP fallback.
+   - **Robot port** (default `2000`): forwards datagrams to upstream `dispatch.prod.iothings.site:2001` and receives replies.
+3. To avoid a DNS loop caused by the local DNS override, the integration resolves `dispatch.prod.iothings.site` directly against an external DNS server (default `8.8.8.8`) using a built-in async UDP DNS resolver with TTL caching and stale-IP fallback.
 4. Parsed telemetry updates Home Assistant entities immediately on each packet. Raw bytes are always forwarded unchanged, even if a packet format is unrecognized.
 
 > **Note:** Local command injection is intentionally not included because upstream/robot frames require a checksum/CRC that is not generated locally.
@@ -34,11 +34,11 @@ Add this repository as a custom repository (category: **Integration**) in HACS, 
 | Option | Default | Description |
 | --- | --- | --- |
 | Listen IP address | `0.0.0.0` | Local interface to bind UDP sockets on |
-| Local server port | `2001` | UDP port pretending to be `dispatch.iothings.site` |
+| Local server port | `2001` | UDP port pretending to be `dispatch.prod.iothings.site` |
 | Local robot port | `2000` | UDP port used as source port to upstream and to receive replies |
 | Litter-Robot IP address | *(blank)* | Optional fixed robot IP; auto-detected from incoming packets when left blank |
 | Forward traffic to upstream | `true` | Toggle upstream forwarding on/off |
-| Upstream server hostname/IP | `dispatch.iothings.site` | Upstream server address |
+| Upstream server hostname/IP | `dispatch.prod.iothings.site` | Upstream server address |
 | Upstream server UDP port | `2001` | Upstream server UDP port |
 | External DNS server | `8.8.8.8` | DNS server queried directly for upstream hostname resolution |
 | Offline timeout (seconds) | `900` | Marks entities unavailable if no packet arrives within this window (`0` disables) |
