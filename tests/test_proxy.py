@@ -238,16 +238,14 @@ def test_proxy_drops_self_looped_packets() -> None:
     asyncio.run(_run())
 
 
-def test_proxy_local_command_injection_ack_suppression_and_upstream_seq_rewrite() -> None:
-    """Verify local command injection, AOK suppression, and transparent upstream seq rewriting."""
+def test_proxy_local_command_injection_ack_matching_and_nok_resync() -> None:
+    """Verify local command uses robot's last_msg_num, suppresses local AOK/NOK, auto-resyncs on NOK code 6, and passes upstream untouched."""
     import pytest
 
     from litter_robot_local_pure.protocol import (
-        RobotAckMessage,
         ServerCommandMessage,
         build_robot_ack,
         build_server_command,
-        parse_robot_message,
         parse_server_message,
         verify_checksum,
     )
@@ -268,7 +266,6 @@ def test_proxy_local_command_injection_ack_suppression_and_upstream_seq_rewrite(
             _RecordingUdpProtocol, local_addr=("127.0.0.1", 0)
         )
 
-        seq_updates: list[tuple[str, int]] = []
         proxy = LitterRobotProxy(
             listen_host="127.0.0.1",
             server_port=0,
@@ -278,7 +275,6 @@ def test_proxy_local_command_injection_ack_suppression_and_upstream_seq_rewrite(
             upstream_port=upstream_port,
             forward_enabled=True,
             stale_timeout=0,
-            on_seq_changed=lambda dev, seq: seq_updates.append((dev, seq)),
         )
 
         try:
@@ -286,92 +282,98 @@ def test_proxy_local_command_injection_ack_suppression_and_upstream_seq_rewrite(
             assert proxy.bound_server_port is not None
             assert proxy.bound_robot_port is not None
 
-            # 1. Robot registers itself via a status packet
+            # 1. Robot reports status with msg_num=98E1
             status_packet = (
-                b">LR3,5c3f312af824b9,H,AC,Rdy,W7,NL0,SM0,PL0,CS00E3,0710,00D28BBA"
+                b">LR3,d33b2de2d4b3e0,H,AC,Rdy,W7,NL1,SM0,PL0,CS00CB,98E1,8D734CBC"
             )
             robot_transport.sendto(status_packet, ("127.0.0.1", proxy.bound_server_port))
             await asyncio.wait_for(upstream_proto.received.get(), timeout=2.0)
 
-            # 2. Upstream sends an initial command (seq=0x0100) -> proxy learns counter=0x0100
-            upstream_cmd_1 = build_server_command("N1", "LR3", "5c3f312af824b9", 0x0100)
-            upstream_transport.sendto(upstream_cmd_1, ("127.0.0.1", proxy.bound_robot_port))
-            relayed_1, _ = await asyncio.wait_for(robot_proto.received.get(), timeout=2.0)
-            assert relayed_1 == upstream_cmd_1
-            assert proxy.devices["5c3f312af824b9"].last_server_msg_num == 0x0100
-
-            # 3. Inject local command (<C) -> uses seq 0x0101, robot replies AOK, AOK NOT sent upstream
+            # 2. Local command (<N0) automatically uses robot's last_msg_num (98E1)
             send_task = asyncio.create_task(
-                proxy.async_send_command("5c3f312af824b9", "C", timeout=2.0)
+                proxy.async_send_command("d33b2de2d4b3e0", "N0", timeout=2.0, retries=1)
             )
             injected_frame, _ = await asyncio.wait_for(robot_proto.received.get(), timeout=2.0)
-            assert verify_checksum(injected_frame) is True
-            parsed_injected = parse_server_message(injected_frame)
-            assert isinstance(parsed_injected, ServerCommandMessage)
-            assert parsed_injected.cmd == "C"
-            assert parsed_injected.msg_num == "0101"
+            assert injected_frame == b"<N0,LR3,d33b2de2d4b3e0,98E1,604664D4"
 
-            # Robot replies AOK for 0101
-            local_aok = build_robot_ack("AOK", "5c3f312af824b9", "0101", "0711")
-            robot_transport.sendto(local_aok, ("127.0.0.1", proxy.bound_server_port))
+            # Robot replies AOK with code=1, msg_num=98E1 -> resolved & NOT leaked upstream
+            robot_transport.sendto(
+                b"AOK,d33b2de2d4b3e0,1,98E1,5985D678",
+                ("127.0.0.1", proxy.bound_server_port),
+            )
             assert await send_task is True
+            assert proxy.devices["d33b2de2d4b3e0"].nightlight is False
 
-            # Verify local AOK was NOT leaked to upstream
             await asyncio.sleep(0.05)
             assert upstream_proto.received.empty()
 
-            # 4. Upstream now sends its next command with seq=0x0101 (stale because we already used 0101!)
-            # Proxy MUST rewrite it to 0x0102 with a valid CRC, and rewrite robot's AOK back to 0x0101!
-            upstream_cmd_2 = build_server_command("W3", "LR3", "5c3f312af824b9", 0x0101)
-            upstream_transport.sendto(upstream_cmd_2, ("127.0.0.1", proxy.bound_robot_port))
-            relayed_2, _ = await asyncio.wait_for(robot_proto.received.get(), timeout=2.0)
-            assert verify_checksum(relayed_2) is True
-            parsed_relayed_2 = parse_server_message(relayed_2)
-            assert isinstance(parsed_relayed_2, ServerCommandMessage)
-            assert parsed_relayed_2.cmd == "W3"
-            assert parsed_relayed_2.msg_num == "0102"
-
-            # Robot replies AOK for 0102 -> proxy rewrites ack_num back to 0101 for upstream
-            robot_aok_2 = build_robot_ack("AOK", "5c3f312af824b9", "0102", "0712")
-            robot_transport.sendto(robot_aok_2, ("127.0.0.1", proxy.bound_server_port))
-            upstream_aok, _ = await asyncio.wait_for(upstream_proto.received.get(), timeout=2.0)
-            assert verify_checksum(upstream_aok) is True
-            parsed_upstream_aok = parse_robot_message(upstream_aok)
-            assert isinstance(parsed_upstream_aok, RobotAckMessage)
-            assert parsed_upstream_aok.cmd == "AOK"
-            assert parsed_upstream_aok.ack_num == "0101"
-            assert parsed_upstream_aok.msg_num == "0712"
-
-            # 5. Robot replying NOK raises CommandRejectedError and is not forwarded upstream
-            nok_task = asyncio.create_task(
-                proxy.async_send_command("5c3f312af824b9", "L1", timeout=2.0)
+            # 3. Back-to-back local command when robot already advanced to 98E2:
+            # First attempt uses 98E1 -> robot replies NOK code=6 with expected=98E2 ->
+            # proxy auto-resyncs and retries with 98E2 -> robot replies AOK!
+            resync_task = asyncio.create_task(
+                proxy.async_send_command("d33b2de2d4b3e0", "C", timeout=2.0, retries=1)
             )
-            nok_frame, _ = await asyncio.wait_for(robot_proto.received.get(), timeout=2.0)
-            parsed_nok_cmd = parse_server_message(nok_frame)
-            assert isinstance(parsed_nok_cmd, ServerCommandMessage)
-            assert parsed_nok_cmd.msg_num == "0103"
+            first_frame, _ = await asyncio.wait_for(robot_proto.received.get(), timeout=2.0)
+            parsed_first = parse_server_message(first_frame)
+            assert isinstance(parsed_first, ServerCommandMessage)
+            assert parsed_first.msg_num == "98E1"
 
-            robot_nok = build_robot_ack("NOK", "5c3f312af824b9", "0103", "0713")
-            robot_transport.sendto(robot_nok, ("127.0.0.1", proxy.bound_server_port))
+            robot_transport.sendto(
+                build_robot_ack("NOK", "d33b2de2d4b3e0", "6", "98E2"),
+                ("127.0.0.1", proxy.bound_server_port),
+            )
+
+            retry_frame, _ = await asyncio.wait_for(robot_proto.received.get(), timeout=2.0)
+            assert verify_checksum(retry_frame) is True
+            parsed_retry = parse_server_message(retry_frame)
+            assert isinstance(parsed_retry, ServerCommandMessage)
+            assert parsed_retry.cmd == "C"
+            assert parsed_retry.msg_num == "98E2"
+
+            robot_transport.sendto(
+                build_robot_ack("AOK", "d33b2de2d4b3e0", "1", "98E2"),
+                ("127.0.0.1", proxy.bound_server_port),
+            )
+            assert await resync_task is True
+            await asyncio.sleep(0.05)
+            assert upstream_proto.received.empty()
+
+            # 4. Upstream commands are forwarded completely untouched (no rewriting!)
+            upstream_cmd = build_server_command("W3", "LR3", "d33b2de2d4b3e0", 0x98E3)
+            upstream_transport.sendto(upstream_cmd, ("127.0.0.1", proxy.bound_robot_port))
+            relayed, _ = await asyncio.wait_for(robot_proto.received.get(), timeout=2.0)
+            assert relayed == upstream_cmd
+
+            # Upstream command's AOK IS forwarded to upstream untouched
+            upstream_aok = build_robot_ack("AOK", "d33b2de2d4b3e0", "1", "98E3")
+            robot_transport.sendto(upstream_aok, ("127.0.0.1", proxy.bound_server_port))
+            forwarded_aok, _ = await asyncio.wait_for(upstream_proto.received.get(), timeout=2.0)
+            assert forwarded_aok == upstream_aok
+
+            # 5. Non-resyncable NOK (e.g. code=2) raises CommandRejectedError
+            nok_task = asyncio.create_task(
+                proxy.async_send_command("d33b2de2d4b3e0", "L1", timeout=2.0, retries=0)
+            )
+            await asyncio.wait_for(robot_proto.received.get(), timeout=2.0)
+            robot_transport.sendto(
+                build_robot_ack("NOK", "d33b2de2d4b3e0", "2", "98E3"),
+                ("127.0.0.1", proxy.bound_server_port),
+            )
             with pytest.raises(CommandRejectedError):
                 await nok_task
-            await asyncio.sleep(0.05)
-            assert upstream_proto.received.empty()
 
-            # 6. No ACK triggers a retry with the SAME seq, then CommandTimeoutError
+            # 6. No ACK triggers a retry with the SAME frame, then CommandTimeoutError
             timeout_task = asyncio.create_task(
                 proxy.async_send_command(
-                    "5c3f312af824b9", "S119:45:02", timeout=0.5, retries=1
+                    "d33b2de2d4b3e0", "S119:45:02", timeout=0.5, retries=1
                 )
             )
-            first_try, _ = await asyncio.wait_for(robot_proto.received.get(), timeout=2.0)
-            second_try, _ = await asyncio.wait_for(robot_proto.received.get(), timeout=2.0)
-            assert first_try == second_try
-            assert verify_checksum(first_try) is True
+            try_1, _ = await asyncio.wait_for(robot_proto.received.get(), timeout=2.0)
+            try_2, _ = await asyncio.wait_for(robot_proto.received.get(), timeout=2.0)
+            assert try_1 == try_2
+            assert verify_checksum(try_1) is True
             with pytest.raises(CommandTimeoutError):
                 await timeout_task
-
-            assert ("5c3f312af824b9", 0x0104) in seq_updates
         finally:
             await proxy.async_stop()
             robot_transport.close()

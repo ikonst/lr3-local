@@ -18,7 +18,6 @@ from homeassistant.exceptions import (
 )
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.storage import Store
 
 from .const import (
     CONF_DNS_SERVER,
@@ -57,7 +56,6 @@ PLATFORMS: list[Platform] = [
     Platform.SELECT,
 ]
 
-STORAGE_VERSION = 1
 _TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d):([0-5]\d)$")
 
 LitterRobotConfigEntry: TypeAlias = ConfigEntry[LitterRobotProxy]
@@ -191,24 +189,11 @@ async def async_setup_entry(
     """Set up Litter-Robot Local from a config entry."""
     cfg = {**entry.data, **entry.options}
 
-    seq_store: Store[dict[str, int]] = Store(
-        hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.seq"
-    )
-    stored_seqs: dict[str, int] = dict(await seq_store.async_load() or {})
-
     def _on_new_device(device_id: str) -> None:
-        if device_id in stored_seqs:
-            state = proxy.devices.get(device_id)
-            if state is not None and state.last_server_msg_num is None:
-                state.last_server_msg_num = stored_seqs[device_id]
         async_dispatcher_send(hass, new_device_signal(entry.entry_id), device_id)
 
     def _on_device_updated(device_id: str) -> None:
         async_dispatcher_send(hass, device_updated_signal(entry.entry_id, device_id))
-
-    def _on_seq_changed(device_id: str, seq: int) -> None:
-        stored_seqs[device_id] = seq
-        seq_store.async_delay_save(lambda: dict(stored_seqs), delay=5.0)
 
     proxy = LitterRobotProxy(
         listen_host=cfg.get(CONF_LISTEN_HOST, DEFAULT_LISTEN_HOST),
@@ -222,7 +207,6 @@ async def async_setup_entry(
         stale_timeout=int(cfg.get(CONF_STALE_TIMEOUT, DEFAULT_STALE_TIMEOUT)),
         on_new_device=_on_new_device,
         on_device_updated=_on_device_updated,
-        on_seq_changed=_on_seq_changed,
     )
 
     # Pre-register any robots already in HA's device registry so their entities
@@ -236,7 +220,6 @@ async def async_setup_entry(
                 proxy.register_known_device(
                     device_id=identifier_value,
                     model=device_entry.model,
-                    last_server_msg_num=stored_seqs.get(identifier_value),
                 )
 
     try:

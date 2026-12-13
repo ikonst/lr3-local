@@ -26,11 +26,8 @@ from .protocol import (
     RobotState,
     RobotStatusMessage,
     RobotYCodeMessage,
-    ServerCommandMessage,
-    build_robot_ack,
     build_server_ack,
     build_server_command,
-    is_seq_newer,
     parse_hex_seq,
     parse_robot_message,
     parse_server_message,
@@ -39,8 +36,8 @@ from .protocol import (
 _LOGGER = logging.getLogger(__name__)
 
 _MAX_TRACKED_ACKS = 64
-DEFAULT_COMMAND_TIMEOUT = 3.0
-DEFAULT_COMMAND_RETRIES = 1
+DEFAULT_COMMAND_TIMEOUT = 4.5
+DEFAULT_COMMAND_RETRIES = 2
 
 
 class LitterRobotCommandError(Exception):
@@ -98,7 +95,6 @@ class LitterRobotProxy:
         stale_timeout: int = DEFAULT_STALE_TIMEOUT,
         on_new_device: Callable[[str], None] | None = None,
         on_device_updated: Callable[[str], None] | None = None,
-        on_seq_changed: Callable[[str, int], None] | None = None,
     ) -> None:
         self.listen_host = listen_host
         self.server_port = server_port
@@ -111,7 +107,6 @@ class LitterRobotProxy:
 
         self._on_new_device = on_new_device
         self._on_device_updated = on_device_updated
-        self._on_seq_changed = on_seq_changed
 
         self._resolver = AsyncExternalDnsResolver(
             dns_server=dns_server.strip() or DEFAULT_DNS_SERVER,
@@ -128,11 +123,12 @@ class LitterRobotProxy:
         self._watchdog_task: asyncio.Task[None] | None = None
         self._running = False
 
-        # Local command injection & sequence synchronization state
+        # Local command injection state (serialized per device_id)
         self._command_locks: dict[str, asyncio.Lock] = {}
-        self._pending_local_acks: dict[tuple[str, str], asyncio.Future[bool]] = {}
+        self._active_local_cmds: dict[
+            str, tuple[str, asyncio.Future[RobotAckMessage]]
+        ] = {}
         self._local_ack_keys: OrderedDict[tuple[str, str], None] = OrderedDict()
-        self._rewritten_upstream_acks: OrderedDict[tuple[str, str], str] = OrderedDict()
 
     @property
     def devices(self) -> dict[str, RobotState]:
@@ -159,20 +155,14 @@ class LitterRobotProxy:
         self,
         device_id: str,
         model: str | None = None,
-        last_server_msg_num: int | None = None,
     ) -> RobotState:
         """Pre-register a previously known device without firing on_new_device."""
         if device_id not in self._devices:
             self._devices[device_id] = RobotState(
                 device_id=device_id,
                 model=model,
-                last_server_msg_num=last_server_msg_num,
                 available=True,
             )
-        elif last_server_msg_num is not None:
-            state = self._devices[device_id]
-            if state.last_server_msg_num is None:
-                state.last_server_msg_num = last_server_msg_num
         return self._devices[device_id]
 
     async def async_start(self) -> None:
@@ -218,10 +208,10 @@ class LitterRobotProxy:
         """Stop background tasks, cancel pending commands, and close both UDP sockets."""
         self._running = False
 
-        for future in list(self._pending_local_acks.values()):
+        for _seq, future in list(self._active_local_cmds.values()):
             if not future.done():
                 future.cancel()
-        self._pending_local_acks.clear()
+        self._active_local_cmds.clear()
 
         if self._watchdog_task is not None:
             self._watchdog_task.cancel()
@@ -255,7 +245,13 @@ class LitterRobotProxy:
         timeout: float = DEFAULT_COMMAND_TIMEOUT,
         retries: int = DEFAULT_COMMAND_RETRIES,
     ) -> bool:
-        """Send a server-to-robot UDP command locally and optionally wait for AOK/NOK."""
+        """Send a server-to-robot UDP command locally and optionally wait for AOK/NOK.
+
+        The LR3 requires the command's msg_num to match the robot's current
+        last_msg_num. If the robot replies NOK with code '6' (sequence mismatch),
+        its reply carries the expected msg_num in field 3 and we automatically
+        resync and retry once.
+        """
         if not self._running or self._server_transport is None:
             raise LitterRobotCommandError("Litter-Robot UDP proxy is not running")
 
@@ -272,112 +268,139 @@ class LitterRobotProxy:
 
         lock = self._command_locks.setdefault(device_id, asyncio.Lock())
         async with lock:
+            allow_resync = msg_num is None
             if msg_num is not None:
                 seq = msg_num & 0xFFFF
-                state.last_server_msg_num = seq
-                self._notify_seq_changed(device_id, seq)
             else:
-                seq = self._allocate_next_seq(state)
+                parsed_seq = parse_hex_seq(state.last_msg_num)
+                seq = parsed_seq if parsed_seq is not None else 0
 
-            seq_hex = f"{seq:04X}"
             model = state.model or "LR3"
-            frame = build_server_command(cmd, model, device_id, seq)
-            key = (device_id, seq_hex)
 
-            self._record_local_ack_key(key)
-
-            if not wait_for_ack:
-                self._send_safe(self._server_transport, frame, target, "robot")
-                _LOGGER.info(
-                    "Injected local command %s to %s (%s:%s, seq=%s, no-wait)",
-                    cmd,
-                    device_id,
-                    target[0],
-                    target[1],
-                    seq_hex,
+            while True:
+                ack = await self._async_send_once(
+                    device_id=device_id,
+                    model=model,
+                    cmd=cmd,
+                    seq=seq,
+                    target=target,
+                    wait_for_ack=wait_for_ack,
+                    timeout=timeout,
+                    retries=retries,
                 )
-                return True
+                if ack is None:
+                    return True
 
-            loop = asyncio.get_running_loop()
-            future: asyncio.Future[bool] = loop.create_future()
-            self._pending_local_acks[key] = future
-
-            attempts = max(1, retries + 1)
-            per_attempt_timeout = max(0.2, timeout / attempts)
-
-            try:
-                for attempt in range(attempts):
-                    if self._server_transport is None or not self._running:
-                        raise LitterRobotCommandError("UDP proxy stopped while sending command")
-
-                    self._send_safe(self._server_transport, frame, target, "robot")
-                    _LOGGER.debug(
-                        "Injected local command %s to %s (%s:%s, seq=%s, attempt=%d/%d)",
-                        cmd,
-                        device_id,
-                        target[0],
-                        target[1],
-                        seq_hex,
-                        attempt + 1,
-                        attempts,
-                    )
-
-                    try:
-                        accepted = await asyncio.wait_for(
-                            asyncio.shield(future), timeout=per_attempt_timeout
-                        )
-                    except asyncio.TimeoutError:
-                        continue
-
-                    if not accepted:
-                        raise CommandRejectedError(
-                            f"Litter-Robot {device_id} rejected command '{cmd}' "
-                            f"(seq {seq_hex}, NOK). If this is the first local command, "
-                            "trigger one command from the Whisker app or pass a higher "
-                            "msg_num via litter_robot_local.send_command to sync the counter."
-                        )
-
+                if ack.cmd == "AOK":
                     state.apply_local_command_ack(cmd)
                     if self._on_device_updated is not None:
                         self._on_device_updated(device_id)
                     return True
 
-                raise CommandTimeoutError(
-                    f"Timed out waiting for ACK from Litter-Robot {device_id} "
-                    f"for command '{cmd}' (seq {seq_hex})"
+                # Robot replied NOK. Code '6' means msg_num mismatch, and ack.msg_num
+                # tells us the exact msg_num the robot expects.
+                expected_seq = parse_hex_seq(ack.msg_num)
+                if (
+                    allow_resync
+                    and ack.code == "6"
+                    and expected_seq is not None
+                    and expected_seq != seq
+                ):
+                    _LOGGER.debug(
+                        "Litter-Robot %s replied NOK code=6 (sent %04X, expected %04X); "
+                        "resyncing and retrying command %s",
+                        device_id,
+                        seq,
+                        expected_seq,
+                        cmd,
+                    )
+                    state.last_msg_num = f"{expected_seq:04X}"
+                    seq = expected_seq
+                    allow_resync = False
+                    continue
+
+                raise CommandRejectedError(
+                    f"Litter-Robot {device_id} rejected command '{cmd}' "
+                    f"(NOK code={ack.code}, sent seq={seq:04X}, robot msg_num={ack.msg_num})"
                 )
-            finally:
-                self._pending_local_acks.pop(key, None)
 
-    def _allocate_next_seq(self, state: RobotState) -> int:
-        if state.last_server_msg_num is None:
-            seq = 1
-        else:
-            seq = (state.last_server_msg_num + 1) & 0xFFFF
-            if seq == 0:
-                seq = 1
-        state.last_server_msg_num = seq
-        self._notify_seq_changed(state.device_id, seq)
-        return seq
+    async def _async_send_once(
+        self,
+        *,
+        device_id: str,
+        model: str,
+        cmd: str,
+        seq: int,
+        target: tuple[str, int],
+        wait_for_ack: bool,
+        timeout: float,
+        retries: int,
+    ) -> RobotAckMessage | None:
+        """Send a command frame with a specific msg_num and await its AOK/NOK."""
+        assert self._server_transport is not None
+        seq_hex = f"{seq & 0xFFFF:04X}"
+        frame = build_server_command(cmd, model, device_id, seq)
+        self._record_local_ack_key((device_id, seq_hex))
 
-    def _notify_seq_changed(self, device_id: str, seq: int) -> None:
-        if self._on_seq_changed is not None:
-            self._on_seq_changed(device_id, seq)
+        if not wait_for_ack:
+            self._send_safe(self._server_transport, frame, target, "robot")
+            _LOGGER.info(
+                "Sent local command %s to %s (%s:%s, frame=%r, no-wait)",
+                cmd,
+                device_id,
+                target[0],
+                target[1],
+                frame,
+            )
+            return None
+
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[RobotAckMessage] = loop.create_future()
+        self._active_local_cmds[device_id] = (seq_hex, future)
+
+        attempts = max(1, retries + 1)
+        per_attempt_timeout = max(0.2, timeout / attempts)
+
+        try:
+            for attempt in range(attempts):
+                if self._server_transport is None or not self._running:
+                    raise LitterRobotCommandError(
+                        "UDP proxy stopped while sending command"
+                    )
+
+                self._send_safe(self._server_transport, frame, target, "robot")
+                _LOGGER.debug(
+                    "Sent local command %s to %s (%s:%s, frame=%r, attempt=%d/%d)",
+                    cmd,
+                    device_id,
+                    target[0],
+                    target[1],
+                    frame,
+                    attempt + 1,
+                    attempts,
+                )
+
+                try:
+                    return await asyncio.wait_for(
+                        asyncio.shield(future), timeout=per_attempt_timeout
+                    )
+                except asyncio.TimeoutError:
+                    continue
+
+            raise CommandTimeoutError(
+                f"Timed out waiting for ACK from Litter-Robot {device_id} "
+                f"for command '{cmd}' (seq {seq_hex})"
+            )
+        finally:
+            active = self._active_local_cmds.get(device_id)
+            if active is not None and active[1] is future:
+                self._active_local_cmds.pop(device_id, None)
 
     def _record_local_ack_key(self, key: tuple[str, str]) -> None:
         self._local_ack_keys[key] = None
         self._local_ack_keys.move_to_end(key)
         while len(self._local_ack_keys) > _MAX_TRACKED_ACKS:
             self._local_ack_keys.popitem(last=False)
-
-    def _record_rewritten_ack(
-        self, device_id: str, rewritten_seq_hex: str, original_seq_hex: str
-    ) -> None:
-        key = (device_id, rewritten_seq_hex.upper())
-        self._rewritten_upstream_acks[key] = original_seq_hex
-        self._rewritten_upstream_acks.move_to_end(key)
-        while len(self._rewritten_upstream_acks) > _MAX_TRACKED_ACKS:
-            self._rewritten_upstream_acks.popitem(last=False)
 
     def _spawn_task(self, coro: Coroutine[Any, Any, None]) -> None:
         task = asyncio.get_running_loop().create_task(coro)
@@ -459,41 +482,37 @@ class LitterRobotProxy:
         except Exception:
             _LOGGER.exception("Unexpected error parsing robot packet from %s", addr)
 
-        # Determine upstream forwarding action:
-        # 1. Suppress AOK/NOK replies that belong to locally-injected commands.
-        # 2. Rewrite ack_num back to upstream's original seq if we bumped an upstream command.
-        # 3. Otherwise forward raw bytes unchanged (even if unparseable).
-        forward_payload: bytes | None = raw_data
-        is_local_ack = False
-
+        # Suppress AOK/NOK replies that belong to locally-injected commands so
+        # upstream never sees unsolicited acknowledgements.
+        suppress_upstream = False
         if isinstance(parsed, RobotAckMessage) and parsed.device_id:
-            ack_key = (parsed.device_id, parsed.ack_num.upper())
-            if ack_key in self._local_ack_keys:
-                is_local_ack = True
-                forward_payload = None
-                future = self._pending_local_acks.get(ack_key)
-                if future is not None and not future.done():
-                    future.set_result(parsed.cmd == "AOK")
+            msg_seq_upper = parsed.msg_num.upper()
+            active = self._active_local_cmds.get(parsed.device_id)
+            if active is not None:
+                sent_seq_hex, future = active
+                if parsed.cmd == "NOK" or msg_seq_upper == sent_seq_hex:
+                    suppress_upstream = True
+                    if not future.done():
+                        future.set_result(parsed)
+                    _LOGGER.debug(
+                        "Matched local command %s from %s (code=%s, msg_num=%s)",
+                        parsed.cmd,
+                        parsed.device_id,
+                        parsed.code,
+                        parsed.msg_num,
+                    )
+            elif (parsed.device_id, msg_seq_upper) in self._local_ack_keys:
+                suppress_upstream = True
                 _LOGGER.debug(
-                    "Matched local command %s from %s (ack=%s)",
+                    "Suppressed duplicate local %s from %s (code=%s, msg_num=%s)",
                     parsed.cmd,
                     parsed.device_id,
-                    parsed.ack_num,
-                )
-            elif ack_key in self._rewritten_upstream_acks:
-                orig_ack_num = self._rewritten_upstream_acks.pop(ack_key)
-                forward_payload = build_robot_ack(
-                    parsed.cmd, parsed.device_id, orig_ack_num, parsed.msg_num
-                )
-                _LOGGER.debug(
-                    "Rewrote robot %s ack_num %s -> %s for upstream",
-                    parsed.cmd,
-                    parsed.ack_num,
-                    orig_ack_num,
+                    parsed.code,
+                    parsed.msg_num,
                 )
 
-        if forward_payload is not None and self.forward_enabled and self.upstream_host:
-            self._forward_to_upstream(forward_payload)
+        if not suppress_upstream and self.forward_enabled and self.upstream_host:
+            self._forward_to_upstream(raw_data)
         elif (
             not self.forward_enabled
             and isinstance(parsed, (RobotStatusMessage, RobotYCodeMessage))
@@ -518,7 +537,7 @@ class LitterRobotProxy:
             )
             return
 
-        _LOGGER.debug("FROM_ROBOT %s:%s -> %s", addr[0], addr[1], raw_data.strip())
+        _LOGGER.debug("FROM_ROBOT %s:%s -> %r", addr[0], addr[1], raw_data)
         self._robot_addrs[parsed.device_id] = addr
 
         is_new = parsed.device_id not in self._devices
@@ -528,20 +547,6 @@ class LitterRobotProxy:
             self._devices[parsed.device_id] = state
 
         state.apply_robot_message(parsed)
-
-        # Learn server sequence number from upstream AOKs as well.
-        if (
-            isinstance(parsed, RobotAckMessage)
-            and parsed.cmd == "AOK"
-            and not is_local_ack
-        ):
-            ack_seq = parse_hex_seq(parsed.ack_num)
-            if ack_seq is not None and (
-                state.last_server_msg_num is None
-                or is_seq_newer(ack_seq, state.last_server_msg_num)
-            ):
-                state.last_server_msg_num = ack_seq
-                self._notify_seq_changed(parsed.device_id, ack_seq)
 
         if is_new and self._on_new_device is not None:
             self._on_new_device(parsed.device_id)
@@ -589,38 +594,10 @@ class LitterRobotProxy:
         except Exception:
             _LOGGER.exception("Unexpected error parsing server packet from %s", addr)
 
-        outbound_data = raw_data
         device_id = parsed.device_id if parsed and parsed.device_id else None
-
-        # Keep server-to-robot sequence numbers monotonically increasing even if
-        # local commands were injected between upstream commands.
-        if isinstance(parsed, ServerCommandMessage) and device_id:
-            state = self._devices.get(device_id)
-            upstream_seq = parse_hex_seq(parsed.msg_num)
-            if state is not None and upstream_seq is not None:
-                if state.last_server_msg_num is None or is_seq_newer(
-                    upstream_seq, state.last_server_msg_num
-                ):
-                    state.last_server_msg_num = upstream_seq
-                    self._notify_seq_changed(device_id, upstream_seq)
-                else:
-                    rewritten_seq = self._allocate_next_seq(state)
-                    rewritten_hex = f"{rewritten_seq:04X}"
-                    outbound_data = build_server_command(
-                        parsed.cmd, parsed.model, device_id, rewritten_seq
-                    )
-                    self._record_rewritten_ack(device_id, rewritten_hex, parsed.msg_num)
-                    _LOGGER.debug(
-                        "Rewrote upstream command %s seq %s -> %s for %s",
-                        parsed.cmd,
-                        parsed.msg_num,
-                        rewritten_hex,
-                        device_id,
-                    )
-
         target = self._get_robot_target(device_id)
         if target is not None and self._server_transport is not None:
-            self._send_safe(self._server_transport, outbound_data, target, "robot")
+            self._send_safe(self._server_transport, raw_data, target, "robot")
         else:
             _LOGGER.warning(
                 "Received upstream packet from %s:%s before robot address is known; "
@@ -639,7 +616,7 @@ class LitterRobotProxy:
             )
             return
 
-        _LOGGER.debug("FROM_SERVER %s:%s -> %s", addr[0], addr[1], raw_data.strip())
+        _LOGGER.debug("FROM_SERVER %s:%s -> %r", addr[0], addr[1], raw_data)
 
         state = self._devices.get(device_id)
         if state is None:

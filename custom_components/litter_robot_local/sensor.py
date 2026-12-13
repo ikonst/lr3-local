@@ -70,10 +70,9 @@ SENSOR_DESCRIPTIONS: tuple[LitterRobotSensorDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
         icon="mdi:console-network",
         value_fn=lambda state: state.last_server_cmd_description,
-        attrs_fn=lambda state: {
-            "command_code": state.last_server_cmd,
-            "last_server_msg_num": state.last_server_msg_num_hex,
-        },
+        attrs_fn=lambda state: (
+            {"command_code": state.last_server_cmd} if state.last_server_cmd else {}
+        ),
     ),
     LitterRobotSensorDescription(
         key="last_seen",

@@ -67,11 +67,11 @@ def build_server_command(
 def build_robot_ack(
     cmd: Literal["AOK", "NOK"],
     device_id: str,
-    ack_num: str,
+    code: str,
     msg_num: str,
 ) -> bytes:
     """Build a robot-to-server AOK/NOK frame with its LR3 checksum."""
-    payload = f"{cmd},{device_id},{ack_num},{msg_num},".encode("ascii")
+    payload = f"{cmd},{device_id},{code},{msg_num},".encode("ascii")
     return payload + lr3_checksum(payload).encode("ascii")
 
 
@@ -80,8 +80,10 @@ def build_server_ack(device_id: str, cmd: Literal["AOK", "NOK"] = "AOK") -> byte
     return f"{cmd},{device_id}".encode("ascii")
 
 
-def parse_hex_seq(value: str) -> int | None:
+def parse_hex_seq(value: str | None) -> int | None:
     """Parse a 16-bit hex sequence number string into an integer."""
+    if not value:
+        return None
     try:
         parsed = int(value, 16)
     except ValueError:
@@ -89,12 +91,6 @@ def parse_hex_seq(value: str) -> int | None:
     if 0 <= parsed <= 0xFFFF:
         return parsed
     return None
-
-
-def is_seq_newer(candidate: int, current: int) -> bool:
-    """Return True if candidate is strictly newer than current in mod-65536 space."""
-    diff = (candidate - current) & 0xFFFF
-    return 0 < diff < 0x8000
 
 
 def describe_command(cmd: str) -> str:
@@ -169,11 +165,17 @@ class RobotYCodeMessage:
 
 @dataclass(slots=True)
 class RobotAckMessage:
-    """5-field AOK/NOK acknowledgement sent from robot to server."""
+    """5-field AOK/NOK acknowledgement sent from robot to server.
+
+    Wire format: AOK,<device_id>,<code>,<msg_num>,<chksum>
+    - On AOK: code is typically '1', msg_num is the acknowledged command's msg_num.
+    - On NOK: code is an error code (e.g. '6' for msg_num mismatch), and msg_num
+      is the robot's current expected msg_num.
+    """
 
     cmd: Literal["AOK", "NOK"]
     device_id: str
-    ack_num: str
+    code: str
     msg_num: str
     chksum: str
 
@@ -256,7 +258,7 @@ def parse_robot_message(raw_data: bytes) -> ParsedRobotMessage | None:
         return RobotAckMessage(
             cmd=cmd,
             device_id=parts[1],
-            ack_num=parts[2],
+            code=parts[2],
             msg_num=parts[3],
             chksum=parts[4],
         )
@@ -318,7 +320,6 @@ class RobotState:
     last_ack: str | None = None
     last_server_cmd: str | None = None
     last_server_cmd_description: str | None = None
-    last_server_msg_num: int | None = None
     last_seen: datetime | None = None
     available: bool = True
 
@@ -349,13 +350,6 @@ class RobotState:
         if self.power is None:
             return None
         return self.power == "AC"
-
-    @property
-    def last_server_msg_num_hex(self) -> str | None:
-        """Return last known server-to-robot sequence number formatted as 4 hex chars."""
-        if self.last_server_msg_num is None:
-            return None
-        return f"{self.last_server_msg_num & 0xFFFF:04X}"
 
     def apply_robot_message(
         self, message: ParsedRobotMessage, now: datetime | None = None

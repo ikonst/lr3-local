@@ -101,11 +101,13 @@ def test_parse_robot_y_code_and_ack_preserve_existing_status() -> None:
     assert state.status_code == "Rdy"
     assert state.nightlight is True
 
-    ack_msg = parse_robot_message(b"AOK,5c3f312af824b9,0711,0712,00D28BBC")
+    ack_msg = parse_robot_message(b"AOK,5c3f312af824b9,1,0711,00D28BBC")
     assert isinstance(ack_msg, RobotAckMessage)
+    assert ack_msg.code == "1"
+    assert ack_msg.msg_num == "0711"
     state.apply_robot_message(ack_msg, now=datetime(2026, 1, 1, 12, 2, tzinfo=timezone.utc))
     assert state.last_ack == "AOK"
-    assert state.last_msg_num == "0712"
+    assert state.last_msg_num == "0711"
     assert state.status_code == "Rdy"
 
 
@@ -144,7 +146,6 @@ def test_crc16_ibm_and_lr3_checksum_and_frame_builders() -> None:
         build_server_command,
         crc16_ibm,
         describe_command,
-        is_seq_newer,
         lr3_checksum,
         verify_checksum,
     )
@@ -152,27 +153,28 @@ def test_crc16_ibm_and_lr3_checksum_and_frame_builders() -> None:
     # Known reference test vector for standard CRC-16/IBM (ARC) with init=0x0000
     assert crc16_ibm(b"123456789", init=0x0000) == 0xBB3D
 
+    # Live-verified LR3 server command, AOK, NOK, and status packet checksums
+    assert verify_checksum(b"<N0,LR3,d33b2de2d4b3e0,98E1,604664D4") is True
+    assert verify_checksum(b"AOK,d33b2de2d4b3e0,1,98E1,5985D678") is True
+    assert verify_checksum(b"NOK,d33b2de2d4b3e0,6,98E1,99D733A4") is True
+    assert (
+        verify_checksum(
+            b">LR3,d33b2de2d4b3e0,H,AC,Rdy,W7,NL0,SM0,PL0,CS00CB,98E2,8D734CBC"
+        )
+        is True
+    )
+
     # Verify lr3_checksum matches exact two-stage algorithm with SEED = 0x10E3
-    payload = b"<C,LR3,5c3f312af824b9,06EB,"
+    payload = b"<N0,LR3,d33b2de2d4b3e0,98E1,"
     crc1 = crc16_ibm(payload, init=CRC_SEED)
     hex1 = f"{crc1:04X}"
     crc2 = crc16_ibm(payload + hex1.encode("ascii"), init=crc1)
-    expected = f"{hex1}{crc2:04X}"
-    assert lr3_checksum(payload) == expected
+    assert lr3_checksum(payload) == f"{hex1}{crc2:04X}" == "604664D4"
 
-    # build_server_command produces a valid parseable frame with valid checksum
-    frame = build_server_command("C", "LR3", "5c3f312af824b9", 0x06EB)
-    assert frame == payload + expected.encode("ascii")
-    assert verify_checksum(frame) is True
+    # build_server_command reproduces the exact live server command frame
+    frame = build_server_command("N0", "LR3", "d33b2de2d4b3e0", 0x98E1)
+    assert frame == b"<N0,LR3,d33b2de2d4b3e0,98E1,604664D4"
     assert verify_checksum(frame[:-1] + b"0") is False
-
-    parsed = parse_server_message(frame)
-    assert isinstance(parsed, ServerCommandMessage)
-    assert parsed.cmd == "C"
-    assert parsed.model == "LR3"
-    assert parsed.device_id == "5c3f312af824b9"
-    assert parsed.msg_num == "06EB"
-    assert parsed.chksum == expected
 
     # Sleep mode with start time is accepted and described properly
     sleep_frame = build_server_command("S119:45:02", "LR3", "5c3f312af824b9", 0x06EC)
@@ -183,20 +185,15 @@ def test_crc16_ibm_and_lr3_checksum_and_frame_builders() -> None:
     assert sleep_parsed.cmd_description == "Turn on sleep mode (19:45:02)"
     assert describe_command("S1") == "Turn on sleep mode"
 
-    # build_robot_ack produces a valid checksummed AOK/NOK packet
-    ack_frame = build_robot_ack("AOK", "5c3f312af824b9", "06EB", "0712")
-    assert verify_checksum(ack_frame) is True
-    ack_parsed = parse_robot_message(ack_frame)
-    assert isinstance(ack_parsed, RobotAckMessage)
-    assert ack_parsed.ack_num == "06EB"
-    assert ack_parsed.msg_num == "0712"
-
-    # Sequence wraparound comparisons
-    assert is_seq_newer(2, 1) is True
-    assert is_seq_newer(1, 1) is False
-    assert is_seq_newer(1, 2) is False
-    assert is_seq_newer(0x0001, 0xFFFF) is True
-    assert is_seq_newer(0xFFFF, 0x0001) is False
+    # build_robot_ack reproduces the exact live AOK and NOK frames
+    assert (
+        build_robot_ack("AOK", "d33b2de2d4b3e0", "1", "98E1")
+        == b"AOK,d33b2de2d4b3e0,1,98E1,5985D678"
+    )
+    assert (
+        build_robot_ack("NOK", "d33b2de2d4b3e0", "6", "98E1")
+        == b"NOK,d33b2de2d4b3e0,6,98E1,99D733A4"
+    )
 
 
 def test_apply_local_command_ack_updates_state_optimistically() -> None:

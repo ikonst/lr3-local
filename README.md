@@ -12,11 +12,11 @@ A local-push Home Assistant custom integration that acts as a transparent bidire
    - **Server port** (default `2001`): receives datagrams from the Litter-Robot and relays upstream replies or locally-injected commands back to the robot.
    - **Robot port** (default `2000`): forwards datagrams to upstream `dispatch.prod.iothings.site:2001` and receives replies.
 3. To avoid a DNS loop caused by the local DNS override, the integration resolves `dispatch.prod.iothings.site` directly against an external DNS server (default `8.8.8.8`) using a built-in async UDP DNS resolver with TTL caching and stale-IP fallback.
-4. Parsed telemetry updates Home Assistant entities immediately on each packet. Raw bytes are forwarded unchanged unless sequence-number rewriting is needed.
-5. **Local command injection & sequence synchronization:**
-   - Commands include the required LR3 dual CRC-16/IBM checksum (`seed = 0x10E3`) and monotonically incrementing 16-bit sequence numbers (`msg_num`), persisted across Home Assistant restarts.
-   - `AOK`/`NOK` replies to locally-injected commands are consumed locally and not forwarded upstream.
-   - If the upstream Whisker server later sends a command with a sequence number behind what was already sent locally, the proxy transparently bumps the sequence number and recalculates the checksum, then maps the robot's `AOK`/`NOK` back to upstream's original sequence number.
+4. Parsed telemetry updates Home Assistant entities immediately on each packet. Raw upstream traffic is always forwarded unchanged.
+5. **Local command injection:**
+   - Commands use the robot's current `msg_num` and the LR3 dual CRC-16/IBM checksum (`seed = 0x10E3`).
+   - If the robot replies `NOK` with code `6` (stale `msg_num`), its reply includes the expected `msg_num` and the integration automatically resyncs and retries.
+   - `AOK`/`NOK` replies to locally-injected commands are consumed locally and not forwarded upstream, while the robot's subsequent status update (with the incremented `msg_num`) still forwards upstream so the Whisker app stays in sync.
    - When **Forward traffic to upstream** is disabled (cloud-free mode), the proxy acknowledges robot status packets locally with `AOK,<device_id>`.
 
 ## Installation
@@ -62,7 +62,7 @@ Devices are discovered automatically by `device_id` on the first packet received
 - **Status code** *(diagnostic)*: Raw protocol code (`Rdy`, `CCC`, `DF1`, etc.).
 - **Power source**: Raw power field (`AC` / `DC`).
 - **Sleep time**: Remaining/configured sleep window when sleep mode is active.
-- **Last server command** *(diagnostic)*: Human-readable description of the most recent command sent to the robot, with `command_code` and `last_server_msg_num` attributes.
+- **Last server command** *(diagnostic)*: Human-readable description of the most recent command sent to the robot, with a `command_code` attribute.
 - **Last seen** *(diagnostic, timestamp)*: UTC timestamp of the last packet received from the robot.
 - **CS code** *(diagnostic, disabled by default)*: Raw `CSxxxx` field.
 
@@ -75,9 +75,7 @@ Devices are discovered automatically by `device_id` on the first packet received
 ## Services
 
 - **`litter_robot_local.set_sleep_mode`**: Turn sleep mode on/off with an optional `start_time` (`HH:MM:SS`, e.g. `19:45:02` sends `<S119:45:02`).
-- **`litter_robot_local.send_command`**: Inject any raw command code (e.g. `C`, `W7`, `S119:45:02`) with an optional `msg_num` (`0`–`65535`) override to manually resync the sequence counter if needed.
-
-> **First-time sequence sync tip:** If your Litter-Robot has already been running and rejects your very first local command with `NOK` (because its internal server sequence counter is already higher than `0001`), either trigger one command from the Whisker app (the proxy automatically learns the current counter) or call `litter_robot_local.send_command` once with a higher `msg_num`. Once synced, the counter is persisted across Home Assistant restarts.
+- **`litter_robot_local.send_command`**: Send any raw command code (e.g. `C`, `W7`, `S119:45:02`) with an optional `msg_num` (`0`–`65535`) override.
 
 ## Running Tests
 
