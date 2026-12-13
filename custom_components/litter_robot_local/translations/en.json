@@ -1,0 +1,116 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Litter-Robot Local UDP Proxy",
+        "description": "Configure the local UDP proxy ports and upstream forwarding settings. Upstream DNS queries are sent directly to the configured DNS server (default 8.8.8.8) to bypass local DNS overrides.",
+        "data": {
+          "listen_host": "Listen IP address",
+          "server_port": "Local server port (receives from robot)",
+          "robot_port": "Local robot port (receives from upstream)",
+          "robot_ip": "Litter-Robot IP address (optional, auto-detected if blank)",
+          "forward_enabled": "Forward traffic to upstream server",
+          "upstream_host": "Upstream server hostname or IP",
+          "upstream_port": "Upstream server UDP port",
+          "dns_server": "External DNS server for upstream lookup",
+          "stale_timeout": "Offline timeout in seconds (0 to disable)"
+        }
+      }
+    },
+    "error": {
+      "invalid_ip": "Must be a valid IPv4 address.",
+      "same_port": "Local server port and local robot port must be different.",
+      "missing_upstream": "Upstream server hostname or IP is required when forwarding is enabled."
+    },
+    "abort": {
+      "already_configured": "A Litter-Robot proxy is already configured for this listen address and port."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Litter-Robot Local Options",
+        "data": {
+          "robot_ip": "Litter-Robot IP address (optional, auto-detected if blank)",
+          "forward_enabled": "Forward traffic to upstream server",
+          "upstream_host": "Upstream server hostname or IP",
+          "upstream_port": "Upstream server UDP port",
+          "dns_server": "External DNS server for upstream lookup",
+          "stale_timeout": "Offline timeout in seconds (0 to disable)"
+        }
+      }
+    },
+    "error": {
+      "invalid_ip": "Must be a valid IPv4 address.",
+      "missing_upstream": "Upstream server hostname or IP is required when forwarding is enabled."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "status": {
+        "name": "Status",
+        "state": {
+          "ready": "Ready",
+          "cycle_complete": "Cycle complete",
+          "cycle_in_process": "Cycle in process",
+          "cat_sensor_fault": "Cat sensor fault",
+          "started_with_cat_sensor_fault": "Started with cat sensor fault",
+          "cat_sensor_interrupted": "Cat sensor interrupted",
+          "cat_sensor_triggered": "Cat sensor triggered",
+          "drawer_full_warning_1": "Drawer full - warning 1",
+          "drawer_full_warning_2": "Drawer full - warning 2",
+          "drawer_full_stopped": "Drawer full - stopped",
+          "started_with_drawer_full": "Started with drawer full",
+          "bonnet_removed": "Bonnet removed",
+          "paused": "Paused",
+          "off": "Off",
+          "unknown": "Unknown"
+        }
+      },
+      "status_code": {
+        "name": "Status code"
+      },
+      "power": {
+        "name": "Power source"
+      },
+      "wait_time": {
+        "name": "Clean cycle wait time"
+      },
+      "sleep_time": {
+        "name": "Sleep time"
+      },
+      "last_server_command": {
+        "name": "Last server command"
+      },
+      "last_seen": {
+        "name": "Last seen"
+      },
+      "cs_code": {
+        "name": "CS code"
+      }
+    },
+    "binary_sensor": {
+      "nightlight": {
+        "name": "Nightlight"
+      },
+      "panel_lock": {
+        "name": "Panel lock"
+      },
+      "sleep_mode": {
+        "name": "Sleep mode"
+      },
+      "problem": {
+        "name": "Error"
+      },
+      "drawer_full": {
+        "name": "Drawer full"
+      },
+      "bonnet_removed": {
+        "name": "Bonnet removed"
+      },
+      "ac_power": {
+        "name": "AC power"
+      }
+    }
+  }
+}

@@ -1,0 +1,137 @@
+"""Unit tests for the Litter-Robot UDP protocol parser and RobotState."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from litter_robot_local_pure.protocol import (
+    RobotAckMessage,
+    RobotState,
+    RobotStatusMessage,
+    RobotYCodeMessage,
+    ServerAckMessage,
+    ServerCommandMessage,
+    parse_prefixed_bool,
+    parse_robot_message,
+    parse_server_message,
+    parse_wait_minutes,
+)
+
+
+def test_parse_prefixed_bool_fixes_nl0_truthiness_bug() -> None:
+    """NL0/PL0/SM0 must parse as False, not truthy non-empty strings."""
+    assert parse_prefixed_bool("NL1", "NL") is True
+    assert parse_prefixed_bool("NL0", "NL") is False
+    assert parse_prefixed_bool("NL2", "NL") is None
+    assert parse_prefixed_bool("PL1", "PL") is True
+    assert parse_prefixed_bool("PL0", "PL") is False
+    assert parse_prefixed_bool("SM1", "SM") is True
+    assert parse_prefixed_bool("SM0", "SM") is False
+
+
+def test_parse_wait_minutes_hex() -> None:
+    assert parse_wait_minutes("W3") == 3
+    assert parse_wait_minutes("W7") == 7
+    assert parse_wait_minutes("WF") == 15
+    assert parse_wait_minutes("W") is None
+    assert parse_wait_minutes("X7") is None
+    assert parse_wait_minutes("WZ") is None
+
+
+def test_parse_robot_status_packet_full() -> None:
+    raw = b">LR3,5c3f312af824b9,H,AC,Rdy,W7,NL0,SM123:34:01,PL1,CS00E3,0710,00D28BBA\r\n"
+    msg = parse_robot_message(raw)
+    assert isinstance(msg, RobotStatusMessage)
+    assert msg.direction == ">"
+    assert msg.model == "LR3"
+    assert msg.device_id == "5c3f312af824b9"
+    assert msg.power == "AC"
+    assert msg.status_code == "Rdy"
+    assert msg.status_info.key == "ready"
+    assert msg.status_info.error is False
+    assert msg.wait_minutes == 7
+    assert msg.nightlight is False
+    assert msg.sleep_mode is True
+    assert msg.sleep_time == "23:34:01"
+    assert msg.panel_lock is True
+    assert msg.cs_code == "CS00E3"
+    assert msg.msg_num == "0710"
+    assert msg.chksum == "00D28BBA"
+
+
+def test_parse_robot_status_sleep_off_and_drawer_full() -> None:
+    raw = b">LR3,5c3f312af824b9,H,DC,DFS,WF,NL1,SM0,PL0,CS00E3,0711,00D28BBB"
+    msg = parse_robot_message(raw)
+    assert isinstance(msg, RobotStatusMessage)
+    assert msg.nightlight is True
+    assert msg.sleep_mode is False
+    assert msg.sleep_time is None
+    assert msg.panel_lock is False
+    assert msg.wait_minutes == 15
+
+    state = RobotState(device_id="5c3f312af824b9")
+    state.apply_robot_message(msg)
+    assert state.status_key == "drawer_full_stopped"
+    assert state.error is True
+    assert state.drawer_full is True
+    assert state.bonnet_removed is False
+    assert state.ac_power is False
+
+
+def test_parse_robot_unknown_status_treated_as_error() -> None:
+    raw = b">LR3,5c3f312af824b9,H,AC,XYZ,W3,NL0,SM0,PL0,CS0000,0001,DEADBEEF"
+    msg = parse_robot_message(raw)
+    assert isinstance(msg, RobotStatusMessage)
+    assert msg.status_info.key == "unknown"
+    assert msg.status_info.error is True
+
+
+def test_parse_robot_y_code_and_ack_preserve_existing_status() -> None:
+    state = RobotState(device_id="5c3f312af824b9")
+    status_msg = parse_robot_message(
+        b">LR3,5c3f312af824b9,H,AC,Rdy,W7,NL1,SM0,PL0,CS00E3,0710,00D28BBA"
+    )
+    assert status_msg is not None
+    state.apply_robot_message(status_msg, now=datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc))
+
+    y_msg = parse_robot_message(b">LR3,5c3f312af824b9,H,Y123,0711,00D28BBB")
+    assert isinstance(y_msg, RobotYCodeMessage)
+    state.apply_robot_message(y_msg, now=datetime(2026, 1, 1, 12, 1, tzinfo=timezone.utc))
+    assert state.y_code == "Y123"
+    assert state.status_code == "Rdy"
+    assert state.nightlight is True
+
+    ack_msg = parse_robot_message(b"AOK,5c3f312af824b9,0711,0712,00D28BBC")
+    assert isinstance(ack_msg, RobotAckMessage)
+    state.apply_robot_message(ack_msg, now=datetime(2026, 1, 1, 12, 2, tzinfo=timezone.utc))
+    assert state.last_ack == "AOK"
+    assert state.last_msg_num == "0712"
+    assert state.status_code == "Rdy"
+
+
+def test_parse_server_command_and_ack() -> None:
+    cmd = parse_server_message(b"<C,LR3,5c3f312af824b9,0713,00D28BBD")
+    assert isinstance(cmd, ServerCommandMessage)
+    assert cmd.cmd == "C"
+    assert cmd.cmd_description == "Start cleaning cycle"
+    assert cmd.device_id == "5c3f312af824b9"
+
+    state = RobotState(device_id="5c3f312af824b9")
+    state.apply_server_message(cmd)
+    assert state.last_server_cmd == "C"
+    assert state.last_server_cmd_description == "Start cleaning cycle"
+
+    ack = parse_server_message(b"NOK,5c3f312af824b9")
+    assert isinstance(ack, ServerAckMessage)
+    assert ack.cmd == "NOK"
+    assert ack.device_id == "5c3f312af824b9"
+
+
+def test_parse_malformed_and_binary_packets_safely_return_none() -> None:
+    assert parse_robot_message(b"") is None
+    assert parse_robot_message(b"\xff\xfe\xfd") is None
+    assert parse_robot_message(b",,,,,,,,,,,") is None
+    assert parse_robot_message(b"junk,data") is None
+    assert parse_server_message(b"") is None
+    assert parse_server_message(b"\xff\xfe") is None
+    assert parse_server_message(b",,,,") is None
