@@ -1,6 +1,9 @@
 # Litter-Robot Local (Home Assistant Custom Integration)
 
-A local-push Home Assistant custom integration that acts as a transparent bidirectional UDP proxy for Litter-Robot 3 Connect devices, forwarding packets to the upstream server (`dispatch.prod.iothings.site`) while exposing parsed device telemetry natively in Home Assistant — no MQTT broker or external script required.
+A local-push Home Assistant custom integration that acts as a transparent bidirectional UDP proxy for Litter-Robot 3 Connect devices, forwarding packets to the upstream server (`dispatch.prod.iothings.site`) while exposing parsed device telemetry natively in Home Assistant.
+
+> [!CAUTION]
+> 100% unreviewed AI slop
 
 ## How It Works
 
@@ -15,13 +18,7 @@ A local-push Home Assistant custom integration that acts as a transparent bidire
 
 ## Installation
 
-### Manual
-1. Copy `custom_components/litter_robot_local` into your Home Assistant `<config>/custom_components/` directory.
-2. Restart Home Assistant.
-3. Go to **Settings → Devices & services → Add integration** and search for **Litter-Robot Local**.
-
-### HACS
-Add this repository as a custom repository (category: **Integration**) in HACS, install **Litter-Robot Local**, and restart Home Assistant.
+[![Open your Home Assistant instance and open a repository inside the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=ikonst&repository=litter-robot-local&category=integration)
 
 ## Network Requirements
 
