@@ -56,7 +56,7 @@ class LitterRobotEntity(Entity):
         )
 
     async def _async_send_command(self, cmd: str) -> None:
-        """Send a signed local command to this robot, surfacing errors to HA."""
+        """Send a local command to this robot, surfacing errors to HA."""
         try:
             await self._entry.runtime_data.async_send_command(self._device_id, cmd)
         except LitterRobotCommandError as err:

@@ -255,7 +255,7 @@ class LitterRobotProxy:
         timeout: float = DEFAULT_COMMAND_TIMEOUT,
         retries: int = DEFAULT_COMMAND_RETRIES,
     ) -> bool:
-        """Inject a signed server-to-robot UDP command and optionally wait for AOK/NOK."""
+        """Send a server-to-robot UDP command locally and optionally wait for AOK/NOK."""
         if not self._running or self._server_transport is None:
             raise LitterRobotCommandError("Litter-Robot UDP proxy is not running")
 

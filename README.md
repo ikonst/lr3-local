@@ -1,6 +1,6 @@
 # Litter-Robot Local (Home Assistant Custom Integration)
 
-A local-push Home Assistant custom integration that acts as a transparent bidirectional UDP proxy and local controller for Litter-Robot 3 Connect devices. It forwards packets to the upstream server (`dispatch.prod.iothings.site`), exposes parsed device telemetry natively in Home Assistant, and injects CRC-signed local control commands directly over UDP.
+A local-push Home Assistant custom integration that acts as a transparent bidirectional UDP proxy and local controller for Litter-Robot 3 Connect devices. It forwards packets to the upstream server (`dispatch.prod.iothings.site`), exposes parsed device telemetry natively in Home Assistant, and supports local control commands directly over UDP.
 
 > [!CAUTION]
 > 100% unreviewed AI slop
@@ -9,14 +9,14 @@ A local-push Home Assistant custom integration that acts as a transparent bidire
 
 1. Your local DNS server redirects `dispatch.prod.iothings.site` to your Home Assistant host's IP.
 2. This integration binds two UDP sockets inside Home Assistant:
-   - **Server port** (default `2001`): receives datagrams from the Litter-Robot and relays upstream replies or locally-injected signed commands back to the robot.
+   - **Server port** (default `2001`): receives datagrams from the Litter-Robot and relays upstream replies or locally-injected commands back to the robot.
    - **Robot port** (default `2000`): forwards datagrams to upstream `dispatch.prod.iothings.site:2001` and receives replies.
 3. To avoid a DNS loop caused by the local DNS override, the integration resolves `dispatch.prod.iothings.site` directly against an external DNS server (default `8.8.8.8`) using a built-in async UDP DNS resolver with TTL caching and stale-IP fallback.
 4. Parsed telemetry updates Home Assistant entities immediately on each packet. Raw bytes are forwarded unchanged unless sequence-number rewriting is needed.
 5. **Local command injection & sequence synchronization:**
-   - Commands are signed with the LR3 dual CRC-16/IBM checksum (`seed = 0x10E3`) and monotonically incrementing 16-bit sequence numbers (`msg_num`), persisted across Home Assistant restarts.
+   - Commands include the required LR3 dual CRC-16/IBM checksum (`seed = 0x10E3`) and monotonically incrementing 16-bit sequence numbers (`msg_num`), persisted across Home Assistant restarts.
    - `AOK`/`NOK` replies to locally-injected commands are consumed locally and not forwarded upstream.
-   - If the upstream Whisker server later sends a command with a sequence number behind what was already sent locally, the proxy transparently bumps the sequence number and re-signs the frame, then maps the robot's `AOK`/`NOK` back to upstream's original sequence number.
+   - If the upstream Whisker server later sends a command with a sequence number behind what was already sent locally, the proxy transparently bumps the sequence number and recalculates the checksum, then maps the robot's `AOK`/`NOK` back to upstream's original sequence number.
    - When **Forward traffic to upstream** is disabled (cloud-free mode), the proxy acknowledges robot status packets locally with `AOK,<device_id>`.
 
 ## Installation

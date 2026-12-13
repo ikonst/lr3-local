@@ -1,7 +1,7 @@
 send_command:
   name: Send raw command
   description: >-
-    Inject a signed Litter-Robot 3 command directly over local UDP (e.g. C, W3,
+    Send a Litter-Robot 3 command directly over local UDP (e.g. C, W3,
     W7, WF, P0, P1, N0, N1, L0, L1, S0, S1, S119:45:02).
   fields:
     device_id:

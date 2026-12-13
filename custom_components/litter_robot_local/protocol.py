@@ -55,7 +55,7 @@ def build_server_command(
     device_id: str,
     msg_num: int,
 ) -> bytes:
-    """Build a signed server-to-robot UDP command frame."""
+    """Build a server-to-robot UDP command frame with its LR3 checksum."""
     clean_cmd = cmd.lstrip("<").strip()
     if not clean_cmd:
         raise ValueError("Command must not be empty")
@@ -70,7 +70,7 @@ def build_robot_ack(
     ack_num: str,
     msg_num: str,
 ) -> bytes:
-    """Build a signed robot-to-server AOK/NOK frame (used when rewriting ACK numbers)."""
+    """Build a robot-to-server AOK/NOK frame with its LR3 checksum."""
     payload = f"{cmd},{device_id},{ack_num},{msg_num},".encode("ascii")
     return payload + lr3_checksum(payload).encode("ascii")
 
