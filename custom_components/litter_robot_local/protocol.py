@@ -1,4 +1,4 @@
-"""Protocol parser and state model for Litter-Robot local UDP messages."""
+"""Protocol parser, checksum, frame builders, and state model for Litter-Robot UDP."""
 
 from __future__ import annotations
 
@@ -7,6 +7,103 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from .const import COMMANDS, DRAWER_FULL_CODES, STATUSES, UNKNOWN_STATUS, StatusInfo
+
+CRC_SEED = 0x10E3
+
+
+def crc16_ibm(data: bytes, init: int = 0x0000) -> int:
+    """Compute CRC-16/IBM (reflected polynomial 0xA001)."""
+    crc = init
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            if crc & 1:
+                crc = (crc >> 1) ^ 0xA001
+            else:
+                crc >>= 1
+    return crc
+
+
+def lr3_checksum(payload_with_trailing_comma: bytes) -> str:
+    """Compute the 8-hex-character Litter-Robot 3 dual CRC-16 checksum."""
+    crc1 = crc16_ibm(payload_with_trailing_comma, init=CRC_SEED)
+    hex1 = f"{crc1:04X}"
+    crc2 = crc16_ibm(payload_with_trailing_comma + hex1.encode("ascii"), init=crc1)
+    return f"{hex1}{crc2:04X}"
+
+
+def verify_checksum(raw_data: bytes) -> bool:
+    """Verify the trailing 8-hex-character LR3 checksum of a raw frame."""
+    stripped = raw_data.strip()
+    comma_idx = stripped.rfind(b",")
+    if comma_idx == -1:
+        return False
+    payload = stripped[: comma_idx + 1]
+    given = stripped[comma_idx + 1 :]
+    if len(given) != 8:
+        return False
+    try:
+        given_str = given.decode("ascii").upper()
+    except UnicodeDecodeError:
+        return False
+    return lr3_checksum(payload) == given_str
+
+
+def build_server_command(
+    cmd: str,
+    model: str,
+    device_id: str,
+    msg_num: int,
+) -> bytes:
+    """Build a signed server-to-robot UDP command frame."""
+    clean_cmd = cmd.lstrip("<").strip()
+    if not clean_cmd:
+        raise ValueError("Command must not be empty")
+    msg_num_hex = f"{msg_num & 0xFFFF:04X}"
+    payload = f"<{clean_cmd},{model},{device_id},{msg_num_hex},".encode("ascii")
+    return payload + lr3_checksum(payload).encode("ascii")
+
+
+def build_robot_ack(
+    cmd: Literal["AOK", "NOK"],
+    device_id: str,
+    ack_num: str,
+    msg_num: str,
+) -> bytes:
+    """Build a signed robot-to-server AOK/NOK frame (used when rewriting ACK numbers)."""
+    payload = f"{cmd},{device_id},{ack_num},{msg_num},".encode("ascii")
+    return payload + lr3_checksum(payload).encode("ascii")
+
+
+def build_server_ack(device_id: str, cmd: Literal["AOK", "NOK"] = "AOK") -> bytes:
+    """Build a server-to-robot AOK/NOK acknowledgement frame."""
+    return f"{cmd},{device_id}".encode("ascii")
+
+
+def parse_hex_seq(value: str) -> int | None:
+    """Parse a 16-bit hex sequence number string into an integer."""
+    try:
+        parsed = int(value, 16)
+    except ValueError:
+        return None
+    if 0 <= parsed <= 0xFFFF:
+        return parsed
+    return None
+
+
+def is_seq_newer(candidate: int, current: int) -> bool:
+    """Return True if candidate is strictly newer than current in mod-65536 space."""
+    diff = (candidate - current) & 0xFFFF
+    return 0 < diff < 0x8000
+
+
+def describe_command(cmd: str) -> str:
+    """Return a human-readable description for a server-to-robot command code."""
+    if cmd in COMMANDS:
+        return COMMANDS[cmd]
+    if cmd.startswith("S1") and len(cmd) > 2:
+        return f"Turn on sleep mode ({cmd[2:]})"
+    return f"Unknown command ({cmd})"
 
 
 def parse_prefixed_bool(value: str, prefix: str) -> bool | None:
@@ -184,7 +281,7 @@ def parse_server_message(raw_data: bytes) -> ParsedServerMessage | None:
         return ServerCommandMessage(
             direction=parts[0][0],
             cmd=cmd,
-            cmd_description=COMMANDS.get(cmd, f"Unknown command ({cmd})"),
+            cmd_description=describe_command(cmd),
             model=parts[1],
             device_id=parts[2],
             msg_num=parts[3],
@@ -221,8 +318,16 @@ class RobotState:
     last_ack: str | None = None
     last_server_cmd: str | None = None
     last_server_cmd_description: str | None = None
+    last_server_msg_num: int | None = None
     last_seen: datetime | None = None
     available: bool = True
+
+    @property
+    def power_on(self) -> bool | None:
+        """Return True when unit is enabled (not soft-off)."""
+        if self.status_code is None:
+            return None
+        return self.status_code != "OFF"
 
     @property
     def drawer_full(self) -> bool | None:
@@ -244,6 +349,13 @@ class RobotState:
         if self.power is None:
             return None
         return self.power == "AC"
+
+    @property
+    def last_server_msg_num_hex(self) -> str | None:
+        """Return last known server-to-robot sequence number formatted as 4 hex chars."""
+        if self.last_server_msg_num is None:
+            return None
+        return f"{self.last_server_msg_num & 0xFFFF:04X}"
 
     def apply_robot_message(
         self, message: ParsedRobotMessage, now: datetime | None = None
@@ -285,3 +397,46 @@ class RobotState:
                 self.model = message.model
             self.last_server_cmd = message.cmd
             self.last_server_cmd_description = message.cmd_description
+
+    def apply_local_command_ack(self, cmd: str) -> None:
+        """Optimistically update local state after the robot AOKs a local command."""
+        clean_cmd = cmd.lstrip("<").strip()
+        self.last_server_cmd = clean_cmd
+        self.last_server_cmd_description = describe_command(clean_cmd)
+
+        if clean_cmd == "N1":
+            self.nightlight = True
+        elif clean_cmd == "N0":
+            self.nightlight = False
+        elif clean_cmd == "L1":
+            self.panel_lock = True
+        elif clean_cmd == "L0":
+            self.panel_lock = False
+        elif clean_cmd == "S0":
+            self.sleep_mode = False
+            self.sleep_time = None
+        elif clean_cmd.startswith("S1"):
+            self.sleep_mode = True
+            if len(clean_cmd) > 2:
+                self.sleep_time = clean_cmd[2:]
+        elif clean_cmd == "W3":
+            self.wait_raw = "W3"
+            self.wait_minutes = 3
+        elif clean_cmd == "W7":
+            self.wait_raw = "W7"
+            self.wait_minutes = 7
+        elif clean_cmd == "WF":
+            self.wait_raw = "WF"
+            self.wait_minutes = 15
+        elif clean_cmd == "P0":
+            self.status_code = "OFF"
+            info = STATUSES["OFF"]
+            self.status_key = info.key
+            self.status_description = info.description
+            self.error = info.error
+        elif clean_cmd == "P1" and self.status_code == "OFF":
+            self.status_code = "Rdy"
+            info = STATUSES["Rdy"]
+            self.status_key = info.key
+            self.status_description = info.description
+            self.error = info.error

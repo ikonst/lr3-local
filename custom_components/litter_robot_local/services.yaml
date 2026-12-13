@@ -1,0 +1,61 @@
+send_command:
+  name: Send raw command
+  description: >-
+    Inject a signed Litter-Robot 3 command directly over local UDP (e.g. C, W3,
+    W7, WF, P0, P1, N0, N1, L0, L1, S0, S1, S119:45:02).
+  fields:
+    device_id:
+      name: Device
+      description: >-
+        Target Litter-Robot device (HA device ID or Litter-Robot hex serial).
+        Optional if only one Litter-Robot is configured.
+      selector:
+        device:
+          integration: litter_robot_local
+    command:
+      name: Command
+      description: Command code without the leading '<' (for example, C or S119:45:02).
+      required: true
+      example: "C"
+      selector:
+        text:
+    msg_num:
+      name: Sequence number override
+      description: >-
+        Optional 16-bit sequence number (0-65535) to override/resync the
+        server-to-robot counter.
+      selector:
+        number:
+          min: 0
+          max: 65535
+          mode: box
+
+set_sleep_mode:
+  name: Set sleep mode
+  description: >-
+    Enable or disable Litter-Robot sleep mode, optionally specifying a sleep
+    start time (sends S0, S1, or S1HH:MM:SS).
+  fields:
+    device_id:
+      name: Device
+      description: >-
+        Target Litter-Robot device (HA device ID or Litter-Robot hex serial).
+        Optional if only one Litter-Robot is configured.
+      selector:
+        device:
+          integration: litter_robot_local
+    enabled:
+      name: Enabled
+      description: Whether to turn sleep mode on or off.
+      required: true
+      default: true
+      selector:
+        boolean:
+    start_time:
+      name: Start time
+      description: >-
+        Optional 24-hour time (HH:MM:SS, e.g. 19:45:02) sent as S1HH:MM:SS when
+        enabling sleep mode.
+      example: "19:45:02"
+      selector:
+        time:

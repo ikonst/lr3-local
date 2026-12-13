@@ -12,7 +12,7 @@ from homeassistant.components.sensor import (
     SensorEntity,
     SensorEntityDescription,
 )
-from homeassistant.const import EntityCategory, UnitOfTime
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -59,15 +59,6 @@ SENSOR_DESCRIPTIONS: tuple[LitterRobotSensorDescription, ...] = (
         value_fn=lambda state: state.power,
     ),
     LitterRobotSensorDescription(
-        key="wait_time",
-        translation_key="wait_time",
-        device_class=SensorDeviceClass.DURATION,
-        native_unit_of_measurement=UnitOfTime.MINUTES,
-        icon="mdi:timer-outline",
-        value_fn=lambda state: state.wait_minutes,
-        attrs_fn=lambda state: {"raw": state.wait_raw} if state.wait_raw else {},
-    ),
-    LitterRobotSensorDescription(
         key="sleep_time",
         translation_key="sleep_time",
         icon="mdi:clock-outline",
@@ -79,9 +70,10 @@ SENSOR_DESCRIPTIONS: tuple[LitterRobotSensorDescription, ...] = (
         entity_category=EntityCategory.DIAGNOSTIC,
         icon="mdi:console-network",
         value_fn=lambda state: state.last_server_cmd_description,
-        attrs_fn=lambda state: (
-            {"command_code": state.last_server_cmd} if state.last_server_cmd else {}
-        ),
+        attrs_fn=lambda state: {
+            "command_code": state.last_server_cmd,
+            "last_server_msg_num": state.last_server_msg_num_hex,
+        },
     ),
     LitterRobotSensorDescription(
         key="last_seen",

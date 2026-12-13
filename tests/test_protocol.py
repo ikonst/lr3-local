@@ -135,3 +135,98 @@ def test_parse_malformed_and_binary_packets_safely_return_none() -> None:
     assert parse_server_message(b"") is None
     assert parse_server_message(b"\xff\xfe") is None
     assert parse_server_message(b",,,,") is None
+
+
+def test_crc16_ibm_and_lr3_checksum_and_frame_builders() -> None:
+    from litter_robot_local_pure.protocol import (
+        CRC_SEED,
+        build_robot_ack,
+        build_server_command,
+        crc16_ibm,
+        describe_command,
+        is_seq_newer,
+        lr3_checksum,
+        verify_checksum,
+    )
+
+    # Known reference test vector for standard CRC-16/IBM (ARC) with init=0x0000
+    assert crc16_ibm(b"123456789", init=0x0000) == 0xBB3D
+
+    # Verify lr3_checksum matches exact two-stage algorithm with SEED = 0x10E3
+    payload = b"<C,LR3,5c3f312af824b9,06EB,"
+    crc1 = crc16_ibm(payload, init=CRC_SEED)
+    hex1 = f"{crc1:04X}"
+    crc2 = crc16_ibm(payload + hex1.encode("ascii"), init=crc1)
+    expected = f"{hex1}{crc2:04X}"
+    assert lr3_checksum(payload) == expected
+
+    # build_server_command produces a valid parseable frame with valid checksum
+    frame = build_server_command("C", "LR3", "5c3f312af824b9", 0x06EB)
+    assert frame == payload + expected.encode("ascii")
+    assert verify_checksum(frame) is True
+    assert verify_checksum(frame[:-1] + b"0") is False
+
+    parsed = parse_server_message(frame)
+    assert isinstance(parsed, ServerCommandMessage)
+    assert parsed.cmd == "C"
+    assert parsed.model == "LR3"
+    assert parsed.device_id == "5c3f312af824b9"
+    assert parsed.msg_num == "06EB"
+    assert parsed.chksum == expected
+
+    # Sleep mode with start time is accepted and described properly
+    sleep_frame = build_server_command("S119:45:02", "LR3", "5c3f312af824b9", 0x06EC)
+    assert verify_checksum(sleep_frame) is True
+    sleep_parsed = parse_server_message(sleep_frame)
+    assert isinstance(sleep_parsed, ServerCommandMessage)
+    assert sleep_parsed.cmd == "S119:45:02"
+    assert sleep_parsed.cmd_description == "Turn on sleep mode (19:45:02)"
+    assert describe_command("S1") == "Turn on sleep mode"
+
+    # build_robot_ack produces a valid checksummed AOK/NOK packet
+    ack_frame = build_robot_ack("AOK", "5c3f312af824b9", "06EB", "0712")
+    assert verify_checksum(ack_frame) is True
+    ack_parsed = parse_robot_message(ack_frame)
+    assert isinstance(ack_parsed, RobotAckMessage)
+    assert ack_parsed.ack_num == "06EB"
+    assert ack_parsed.msg_num == "0712"
+
+    # Sequence wraparound comparisons
+    assert is_seq_newer(2, 1) is True
+    assert is_seq_newer(1, 1) is False
+    assert is_seq_newer(1, 2) is False
+    assert is_seq_newer(0x0001, 0xFFFF) is True
+    assert is_seq_newer(0xFFFF, 0x0001) is False
+
+
+def test_apply_local_command_ack_updates_state_optimistically() -> None:
+    state = RobotState(device_id="5c3f312af824b9")
+
+    state.apply_local_command_ack("N1")
+    assert state.nightlight is True
+    state.apply_local_command_ack("N0")
+    assert state.nightlight is False
+
+    state.apply_local_command_ack("L1")
+    assert state.panel_lock is True
+    state.apply_local_command_ack("L0")
+    assert state.panel_lock is False
+
+    state.apply_local_command_ack("W3")
+    assert state.wait_minutes == 3
+    state.apply_local_command_ack("WF")
+    assert state.wait_minutes == 15
+
+    state.apply_local_command_ack("S119:45:02")
+    assert state.sleep_mode is True
+    assert state.sleep_time == "19:45:02"
+    state.apply_local_command_ack("S0")
+    assert state.sleep_mode is False
+    assert state.sleep_time is None
+
+    state.apply_local_command_ack("P0")
+    assert state.power_on is False
+    assert state.status_code == "OFF"
+    state.apply_local_command_ack("P1")
+    assert state.power_on is True
+    assert state.status_code == "Rdy"

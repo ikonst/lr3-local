@@ -80,3 +80,15 @@ COMMANDS: dict[str, str] = {
     "L0": "Turn off panel lock",
     "L1": "Turn on panel lock",
 }
+
+WAIT_TIME_TO_COMMAND: dict[str, str] = {
+    "3": "W3",
+    "7": "W7",
+    "15": "WF",
+}
+
+WAIT_TIME_OPTIONS: list[str] = list(WAIT_TIME_TO_COMMAND)
+
+SERVICE_SEND_COMMAND = "send_command"
+SERVICE_SET_SLEEP_MODE = "set_sleep_mode"
+

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
@@ -10,10 +11,11 @@ from homeassistant.helpers.entity import Entity
 from . import LitterRobotConfigEntry, device_updated_signal
 from .const import DOMAIN
 from .protocol import RobotState
+from .proxy import LitterRobotCommandError
 
 
 class LitterRobotEntity(Entity):
-    """Shared base entity for Litter-Robot sensors and binary sensors."""
+    """Shared base entity for Litter-Robot platforms."""
 
     _attr_has_entity_name = True
     _attr_should_poll = False
@@ -52,6 +54,13 @@ class LitterRobotEntity(Entity):
             name=f"Litter-Robot {suffix}",
             serial_number=self._device_id,
         )
+
+    async def _async_send_command(self, cmd: str) -> None:
+        """Send a signed local command to this robot, surfacing errors to HA."""
+        try:
+            await self._entry.runtime_data.async_send_command(self._device_id, cmd)
+        except LitterRobotCommandError as err:
+            raise HomeAssistantError(str(err)) from err
 
     async def async_added_to_hass(self) -> None:
         """Subscribe to state updates for this robot."""

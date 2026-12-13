@@ -73,9 +73,6 @@
       "power": {
         "name": "Power source"
       },
-      "wait_time": {
-        "name": "Clean cycle wait time"
-      },
       "sleep_time": {
         "name": "Sleep time"
       },
@@ -90,15 +87,6 @@
       }
     },
     "binary_sensor": {
-      "nightlight": {
-        "name": "Nightlight"
-      },
-      "panel_lock": {
-        "name": "Panel lock"
-      },
-      "sleep_mode": {
-        "name": "Sleep mode"
-      },
       "problem": {
         "name": "Error"
       },
@@ -110,6 +98,35 @@
       },
       "ac_power": {
         "name": "AC power"
+      }
+    },
+    "button": {
+      "clean_cycle": {
+        "name": "Start cleaning cycle"
+      }
+    },
+    "switch": {
+      "power": {
+        "name": "Power"
+      },
+      "nightlight": {
+        "name": "Nightlight"
+      },
+      "panel_lock": {
+        "name": "Panel lock"
+      },
+      "sleep_mode": {
+        "name": "Sleep mode"
+      }
+    },
+    "select": {
+      "wait_time": {
+        "name": "Clean cycle wait time",
+        "state": {
+          "3": "3 minutes",
+          "7": "7 minutes",
+          "15": "15 minutes"
+        }
       }
     }
   }

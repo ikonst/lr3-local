@@ -21,7 +21,7 @@ from .protocol import RobotState
 
 @dataclass(frozen=True, kw_only=True)
 class LitterRobotBinarySensorDescription(BinarySensorEntityDescription):
-    """Describes a Litter-Robot binary sensor entity."""
+    """Describes a read-only Litter-Robot binary sensor entity."""
 
     value_fn: Callable[[RobotState], bool | None]
     icon_on: str | None = None
@@ -29,27 +29,6 @@ class LitterRobotBinarySensorDescription(BinarySensorEntityDescription):
 
 
 BINARY_SENSOR_DESCRIPTIONS: tuple[LitterRobotBinarySensorDescription, ...] = (
-    LitterRobotBinarySensorDescription(
-        key="nightlight",
-        translation_key="nightlight",
-        icon_on="mdi:lightbulb-on",
-        icon_off="mdi:lightbulb-off",
-        value_fn=lambda state: state.nightlight,
-    ),
-    LitterRobotBinarySensorDescription(
-        key="panel_lock",
-        translation_key="panel_lock",
-        icon_on="mdi:lock",
-        icon_off="mdi:lock-open-outline",
-        value_fn=lambda state: state.panel_lock,
-    ),
-    LitterRobotBinarySensorDescription(
-        key="sleep_mode",
-        translation_key="sleep_mode",
-        icon_on="mdi:sleep",
-        icon_off="mdi:sleep-off",
-        value_fn=lambda state: state.sleep_mode,
-    ),
     LitterRobotBinarySensorDescription(
         key="problem",
         translation_key="problem",
@@ -108,7 +87,7 @@ async def async_setup_entry(
 
 
 class LitterRobotBinarySensor(LitterRobotEntity, BinarySensorEntity):
-    """Binary sensor representing a boolean Litter-Robot state."""
+    """Binary sensor representing a read-only boolean Litter-Robot state."""
 
     entity_description: LitterRobotBinarySensorDescription
 
