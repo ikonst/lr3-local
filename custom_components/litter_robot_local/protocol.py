@@ -76,8 +76,8 @@ def build_robot_ack(
 
 
 def build_server_ack(device_id: str, cmd: Literal["AOK", "NOK"] = "AOK") -> bytes:
-    """Build a server-to-robot AOK/NOK acknowledgement frame."""
-    return f"{cmd},{device_id}".encode("ascii")
+    """Build a server-to-robot AOK/NOK acknowledgement frame (CRLF-terminated)."""
+    return f"{cmd},{device_id}\r\n".encode("ascii")
 
 
 def parse_hex_seq(value: str | None) -> int | None:

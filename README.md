@@ -1,81 +1,77 @@
-# Litter-Robot Local (Home Assistant Custom Integration)
+# Litter-Robot 3 Local
 
-A local-push Home Assistant custom integration that acts as a transparent bidirectional UDP proxy and local controller for Litter-Robot 3 Connect devices. It forwards packets to the upstream server (`dispatch.prod.iothings.site`), exposes parsed device telemetry natively in Home Assistant, and supports local control commands directly over UDP.
+A local Home Assistant integration for Litter-Robot 3 Connect devices. Your Litter-Robot talks directly to Home Assistant for instant status updates and local control — either completely cloud-free, or alongside the Whisker app.
 
 > [!CAUTION]
 > 100% unreviewed AI slop
-
-## How It Works
-
-1. Your local DNS server redirects `dispatch.prod.iothings.site` to your Home Assistant host's IP.
-2. This integration binds two UDP sockets inside Home Assistant:
-   - **Server port** (default `2001`): receives datagrams from the Litter-Robot and relays upstream replies or locally-injected commands back to the robot.
-   - **Robot port** (default `2000`): forwards datagrams to upstream `dispatch.prod.iothings.site:2001` and receives replies.
-3. To avoid a DNS loop caused by the local DNS override, the integration resolves `dispatch.prod.iothings.site` directly against an external DNS server (default `8.8.8.8`) using a built-in async UDP DNS resolver with TTL caching and stale-IP fallback.
-4. Parsed telemetry updates Home Assistant entities immediately on each packet. Raw upstream traffic is always forwarded unchanged.
-5. **Local command injection:**
-   - Commands use the robot's current `msg_num` and the LR3 dual CRC-16/IBM checksum (`seed = 0x10E3`).
-   - If the robot replies `NOK` with code `6` (stale `msg_num`), its reply includes the expected `msg_num` and the integration automatically resyncs and retries.
-   - `AOK`/`NOK` replies to locally-injected commands are consumed locally and not forwarded upstream, while the robot's subsequent status update (with the incremented `msg_num`) still forwards upstream so the Whisker app stays in sync.
-   - When **Forward traffic to upstream** is disabled (cloud-free mode), the proxy acknowledges robot status packets locally with `AOK,<device_id>`.
 
 ## Installation
 
 [![Open your Home Assistant instance and open a repository inside the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=ikonst&repository=lr3-local&category=integration)
 
-## Network Requirements
+1. Install **Litter-Robot 3 Local** via the Marketplace button above (or copy `custom_components/litter_robot_local` into your `<config>/custom_components/` directory).
+2. Restart Home Assistant.
+3. Go to **Settings → Devices & services → Add integration** and search for **Litter-Robot 3 Local**.
 
-- **Home Assistant OS / Supervised / Docker (`network_mode: host`)**: UDP ports `2000` and `2001` bind directly on the host.
-- **Docker (bridge mode)**: expose `2000/udp` and `2001/udp`.
-- Ensure your router/NAT forwards upstream responses to UDP port `2000` (matching your existing setup).
+## How It Works
+
+### 1. Local DNS Redirect
+Configure your home router (or local DNS server, such as Pi-hole or AdGuard Home) to resolve `dispatch.prod.iothings.site` to your Home Assistant's local IP address.
+
+### 2. Choose Your Mode
+You choose a mode during setup, and you can switch modes or edit settings at any time from the integration's **3-dot menu → Reconfigure**:
+
+- **Local-only (cloud-free):** Home Assistant talks to your Litter-Robot directly and handles everything on its own — no Whisker cloud or internet access needed. Only UDP port `2001` is required.
+- **Proxy (cloud + local control):** Home Assistant forwards traffic to the Whisker cloud so the official mobile app keeps working, while still giving you instant local status updates and allowing Home Assistant to send commands locally. Uses UDP ports `2001` and `2000` (with router forwarding for cloud replies) and queries an external DNS server (default `8.8.8.8`) to avoid looping back to your local DNS redirect.
+
+> **Docker note:** Home Assistant OS, Supervised, and Docker with `network_mode: host` work out of the box. If you run Docker in bridge mode, expose `2001/udp` (and `2000/udp` in Proxy mode).
 
 ## Configuration
 
+### Local-only mode
 | Option | Default | Description |
 | --- | --- | --- |
-| Listen IP address | `0.0.0.0` | Local interface to bind UDP sockets on |
-| Local server port | `2001` | UDP port pretending to be `dispatch.prod.iothings.site` |
-| Local robot port | `2000` | UDP port used as source port to upstream and to receive replies |
-| Litter-Robot IP address | *(blank)* | Optional fixed robot IP; auto-detected from incoming packets when left blank |
-| Forward traffic to upstream | `true` | Toggle upstream forwarding on/off (cloud-free mode sends local `AOK`s) |
-| Upstream server hostname/IP | `dispatch.prod.iothings.site` | Upstream server address |
-| Upstream server UDP port | `2001` | Upstream server UDP port |
-| External DNS server | `8.8.8.8` | DNS server queried directly for upstream hostname resolution |
-| Offline timeout (seconds) | `900` | Marks entities unavailable if no packet arrives within this window (`0` disables) |
+| Listen IP address | `0.0.0.0` | Local interface to listen on |
+| Local UDP port | `2001` | UDP port that receives traffic from the Litter-Robot |
+| Litter-Robot IP address | *(blank)* | Optional fixed robot IP (auto-detected if left blank) |
+| Offline timeout (seconds) | `900` | Marks the device unavailable if no update arrives within this window (`0` disables) |
 
-All runtime options (robot IP, forwarding toggle, upstream host/port, DNS server, offline timeout) can be updated later via **Configure** on the integration card.
+### Additional options in Proxy mode
+| Option | Default | Description |
+| --- | --- | --- |
+| Local robot port | `2000` | UDP port used to communicate with the Whisker cloud server |
+| Upstream server hostname/IP | `dispatch.prod.iothings.site` | Whisker server address |
+| Upstream server UDP port | `2001` | Whisker server UDP port |
+| External DNS server | `8.8.8.8` | DNS server queried directly to resolve the upstream hostname |
 
 ## Entities
 
-Devices are discovered automatically by `device_id` on the first packet received (and restored from the Device Registry on restart).
+Your Litter-Robot is discovered automatically on the first update it sends (and restored automatically after Home Assistant restarts).
 
 ### Controls
-- **Button — Start cleaning cycle** (`<C`)
-- **Switch — Power** (`<P1` / `<P0`, soft power on/off)
-- **Switch — Nightlight** (`<N1` / `<N0`)
-- **Switch — Panel lock** (`<L1` / `<L0`)
-- **Switch — Sleep mode** (`<S1` / `<S0`)
-- **Select — Clean cycle wait time** (`3 minutes` → `<W3`, `7 minutes` → `<W7`, `15 minutes` → `<WF`)
+- **Start cleaning cycle** (button)
+- **Power** (switch — soft power on/off)
+- **Nightlight** (switch)
+- **Panel lock** (switch)
+- **Sleep mode** (switch)
+- **Clean cycle wait time** (select — 3, 7, or 15 minutes)
 
 ### Sensors
-- **Status** (`enum`): Human-readable state (`Ready`, `Cycle in process`, `Cycle complete`, `Drawer full - warning 1/2/stopped`, `Bonnet removed`, `Cat sensor triggered/interrupted/fault`, `Paused`, `Off`, `Unknown`) with `status_code`, `description`, and `last_msg_num` attributes.
-- **Status code** *(diagnostic)*: Raw protocol code (`Rdy`, `CCC`, `DF1`, etc.).
-- **Power source**: Raw power field (`AC` / `DC`).
-- **Sleep time**: Remaining/configured sleep window when sleep mode is active.
-- **Last server command** *(diagnostic)*: Human-readable description of the most recent command sent to the robot, with a `command_code` attribute.
-- **Last seen** *(diagnostic, timestamp)*: UTC timestamp of the last packet received from the robot.
-- **CS code** *(diagnostic, disabled by default)*: Raw `CSxxxx` field.
+- **Status**: Current state (`Ready`, `Cycle in process`, `Cycle complete`, `Drawer full - warning 1/2/stopped`, `Bonnet removed`, `Cat sensor triggered/interrupted/fault`, `Paused`, `Off`, `Unknown`).
+- **Power source**: `AC` or backup battery.
+- **Sleep time**: Active sleep window timer when sleep mode is enabled.
+- **Status code**, **Last server command**, **Last seen**, and **CS code** *(disabled by default)* under Diagnostics.
 
 ### Binary Sensors
-- **Error** (`problem`): `on` for fault/error status codes (or unknown status codes).
-- **Drawer full** (`problem`): `on` for `DF1`, `DF2`, `DFS`, `SDF`.
-- **Bonnet removed** (`problem`): `on` for `BR`.
-- **AC power** (`plug`): `on` when power is `AC`.
+- **Error**: On when the unit reports a fault or unknown status.
+- **Drawer full**: On when the waste drawer warning or full stop is active.
+- **Bonnet removed**: On when the bonnet is removed.
+- **AC power**: On when plugged into AC power.
 
 ## Services
 
-- **`litter_robot_local.set_sleep_mode`**: Turn sleep mode on/off with an optional `start_time` (`HH:MM:SS`, e.g. `19:45:02` sends `<S119:45:02`).
-- **`litter_robot_local.send_command`**: Send any raw command code (e.g. `C`, `W7`, `S119:45:02`) with an optional `msg_num` (`0`–`65535`) override.
+- **`litter_robot_local.set_sleep_mode`**: Turn sleep mode on or off, with an optional `start_time` (`HH:MM:SS`).
+- **`litter_robot_local.send_command`**: Send a raw Litter-Robot 3 command code (for advanced use).
 
 ## Running Tests
 

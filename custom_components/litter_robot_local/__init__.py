@@ -225,9 +225,13 @@ async def async_setup_entry(
     try:
         await proxy.async_start()
     except OSError as err:
+        ports = (
+            f"{proxy.server_port}/{proxy.robot_port}"
+            if proxy.forward_enabled
+            else f"{proxy.server_port}"
+        )
         raise ConfigEntryNotReady(
-            f"Unable to bind Litter-Robot UDP ports "
-            f"({proxy.server_port}/{proxy.robot_port}): {err}"
+            f"Unable to bind Litter-Robot 3 UDP port(s) ({ports}): {err}"
         ) from err
 
     entry.runtime_data = proxy

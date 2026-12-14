@@ -1,4 +1,4 @@
-"""Config flow and options flow for Litter-Robot Local."""
+"""Config flow and reconfigure flow for Litter-Robot 3 Local."""
 
 from __future__ import annotations
 
@@ -7,8 +7,11 @@ from typing import Any
 
 import voluptuous as vol
 
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
-from homeassistant.core import callback
+from homeassistant.config_entries import (
+    SOURCE_RECONFIGURE,
+    ConfigFlow,
+    ConfigFlowResult,
+)
 
 from .const import (
     CONF_DNS_SERVER,
@@ -21,7 +24,6 @@ from .const import (
     CONF_UPSTREAM_HOST,
     CONF_UPSTREAM_PORT,
     DEFAULT_DNS_SERVER,
-    DEFAULT_FORWARD_ENABLED,
     DEFAULT_LISTEN_HOST,
     DEFAULT_ROBOT_IP,
     DEFAULT_ROBOT_PORT,
@@ -44,39 +46,63 @@ def _is_valid_ipv4(value: str) -> bool:
     return True
 
 
-def _validate_user_input(
-    user_input: dict[str, Any],
-    *,
-    validate_bind: bool = True,
-) -> dict[str, str]:
-    """Validate config/options input and return a field->error_key mapping."""
+def _validate_local_input(user_input: dict[str, Any]) -> dict[str, str]:
+    """Validate local-only configuration input."""
     errors: dict[str, str] = {}
 
-    if validate_bind:
-        listen_host = user_input.get(CONF_LISTEN_HOST, "").strip()
-        if not listen_host or not _is_valid_ipv4(listen_host):
-            errors[CONF_LISTEN_HOST] = "invalid_ip"
-
-        if user_input.get(CONF_SERVER_PORT) == user_input.get(CONF_ROBOT_PORT):
-            errors[CONF_ROBOT_PORT] = "same_port"
+    listen_host = user_input.get(CONF_LISTEN_HOST, "").strip()
+    if not listen_host or not _is_valid_ipv4(listen_host):
+        errors[CONF_LISTEN_HOST] = "invalid_ip"
 
     robot_ip = user_input.get(CONF_ROBOT_IP, "").strip()
     if robot_ip and not _is_valid_ipv4(robot_ip):
         errors[CONF_ROBOT_IP] = "invalid_ip"
 
+    return errors
+
+
+def _validate_proxy_input(user_input: dict[str, Any]) -> dict[str, str]:
+    """Validate proxy (forward to upstream) configuration input."""
+    errors = _validate_local_input(user_input)
+
+    if user_input.get(CONF_SERVER_PORT) == user_input.get(CONF_ROBOT_PORT):
+        errors[CONF_ROBOT_PORT] = "same_port"
+
     dns_server = user_input.get(CONF_DNS_SERVER, "").strip()
     if not dns_server or not _is_valid_ipv4(dns_server):
         errors[CONF_DNS_SERVER] = "invalid_ip"
 
-    forward_enabled = bool(user_input.get(CONF_FORWARD_ENABLED, True))
     upstream_host = user_input.get(CONF_UPSTREAM_HOST, "").strip()
-    if forward_enabled and not upstream_host:
+    if not upstream_host:
         errors[CONF_UPSTREAM_HOST] = "missing_upstream"
 
     return errors
 
 
-def _build_user_schema(defaults: dict[str, Any]) -> vol.Schema:
+def _build_local_schema(defaults: dict[str, Any]) -> vol.Schema:
+    return vol.Schema(
+        {
+            vol.Required(
+                CONF_LISTEN_HOST,
+                default=defaults.get(CONF_LISTEN_HOST, DEFAULT_LISTEN_HOST),
+            ): str,
+            vol.Required(
+                CONF_SERVER_PORT,
+                default=defaults.get(CONF_SERVER_PORT, DEFAULT_SERVER_PORT),
+            ): PORT_VALIDATOR,
+            vol.Optional(
+                CONF_ROBOT_IP,
+                default=defaults.get(CONF_ROBOT_IP, DEFAULT_ROBOT_IP),
+            ): str,
+            vol.Required(
+                CONF_STALE_TIMEOUT,
+                default=defaults.get(CONF_STALE_TIMEOUT, DEFAULT_STALE_TIMEOUT),
+            ): TIMEOUT_VALIDATOR,
+        }
+    )
+
+
+def _build_proxy_schema(defaults: dict[str, Any]) -> vol.Schema:
     return vol.Schema(
         {
             vol.Required(
@@ -96,41 +122,6 @@ def _build_user_schema(defaults: dict[str, Any]) -> vol.Schema:
                 default=defaults.get(CONF_ROBOT_IP, DEFAULT_ROBOT_IP),
             ): str,
             vol.Required(
-                CONF_FORWARD_ENABLED,
-                default=defaults.get(CONF_FORWARD_ENABLED, DEFAULT_FORWARD_ENABLED),
-            ): bool,
-            vol.Optional(
-                CONF_UPSTREAM_HOST,
-                default=defaults.get(CONF_UPSTREAM_HOST, DEFAULT_UPSTREAM_HOST),
-            ): str,
-            vol.Required(
-                CONF_UPSTREAM_PORT,
-                default=defaults.get(CONF_UPSTREAM_PORT, DEFAULT_UPSTREAM_PORT),
-            ): PORT_VALIDATOR,
-            vol.Required(
-                CONF_DNS_SERVER,
-                default=defaults.get(CONF_DNS_SERVER, DEFAULT_DNS_SERVER),
-            ): str,
-            vol.Required(
-                CONF_STALE_TIMEOUT,
-                default=defaults.get(CONF_STALE_TIMEOUT, DEFAULT_STALE_TIMEOUT),
-            ): TIMEOUT_VALIDATOR,
-        }
-    )
-
-
-def _build_options_schema(defaults: dict[str, Any]) -> vol.Schema:
-    return vol.Schema(
-        {
-            vol.Optional(
-                CONF_ROBOT_IP,
-                default=defaults.get(CONF_ROBOT_IP, DEFAULT_ROBOT_IP),
-            ): str,
-            vol.Required(
-                CONF_FORWARD_ENABLED,
-                default=defaults.get(CONF_FORWARD_ENABLED, DEFAULT_FORWARD_ENABLED),
-            ): bool,
-            vol.Optional(
                 CONF_UPSTREAM_HOST,
                 default=defaults.get(CONF_UPSTREAM_HOST, DEFAULT_UPSTREAM_HOST),
             ): str,
@@ -151,77 +142,129 @@ def _build_options_schema(defaults: dict[str, Any]) -> vol.Schema:
 
 
 class LitterRobotLocalConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Handle a config flow for Litter-Robot Local."""
+    """Handle initial setup and reconfiguration for Litter-Robot 3 Local."""
 
     VERSION = 1
+
+    def _current_config(self) -> dict[str, Any]:
+        """Return merged current config when reconfiguring, or empty dict on setup."""
+        if self.source == SOURCE_RECONFIGURE:
+            entry = self._get_reconfigure_entry()
+            return {**entry.data, **entry.options}
+        return {}
+
+    async def _async_finish(
+        self, cleaned: dict[str, Any], *, is_local_only: bool
+    ) -> ConfigFlowResult:
+        """Create a new entry or update and reload an existing entry."""
+        unique_id = f"{cleaned[CONF_LISTEN_HOST]}:{cleaned[CONF_SERVER_PORT]}"
+        mode_label = "Local" if is_local_only else "Proxy"
+        title = f"Litter-Robot 3 {mode_label} (UDP {cleaned[CONF_SERVER_PORT]})"
+
+        if self.source == SOURCE_RECONFIGURE:
+            entry = self._get_reconfigure_entry()
+            if unique_id != entry.unique_id:
+                await self.async_set_unique_id(unique_id)
+                self._abort_if_unique_id_configured()
+                self.hass.config_entries.async_update_entry(
+                    entry, unique_id=unique_id
+                )
+            return self.async_update_reload_and_abort(
+                entry,
+                title=title,
+                data=cleaned,
+                options={},
+            )
+
+        await self.async_set_unique_id(unique_id)
+        self._abort_if_unique_id_configured()
+        return self.async_create_entry(title=title, data=cleaned)
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Handle the initial configuration step."""
+        """Choose between local-only and upstream proxy modes on initial setup."""
+        return self.async_show_menu(
+            step_id="user",
+            menu_options=["local_only", "proxy"],
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose mode when reconfiguring an existing entry."""
+        current = self._current_config()
+        current_mode = (
+            "Proxy (forward to upstream)"
+            if current.get(CONF_FORWARD_ENABLED, True)
+            else "Local-only"
+        )
+        return self.async_show_menu(
+            step_id="reconfigure",
+            menu_options=["local_only", "proxy"],
+            description_placeholders={"current_mode": current_mode},
+        )
+
+    async def async_step_local_only(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Configure local-only mode (no upstream forwarding, local AOK replies)."""
         errors: dict[str, str] = {}
+        current = self._current_config()
 
         if user_input is not None:
-            errors = _validate_user_input(user_input, validate_bind=True)
+            errors = _validate_local_input(user_input)
+            if not errors:
+                cleaned = {
+                    CONF_LISTEN_HOST: user_input[CONF_LISTEN_HOST].strip(),
+                    CONF_SERVER_PORT: int(user_input[CONF_SERVER_PORT]),
+                    CONF_ROBOT_PORT: int(
+                        current.get(CONF_ROBOT_PORT, DEFAULT_ROBOT_PORT)
+                    ),
+                    CONF_ROBOT_IP: user_input.get(CONF_ROBOT_IP, "").strip(),
+                    CONF_FORWARD_ENABLED: False,
+                    CONF_UPSTREAM_HOST: current.get(
+                        CONF_UPSTREAM_HOST, DEFAULT_UPSTREAM_HOST
+                    ),
+                    CONF_UPSTREAM_PORT: int(
+                        current.get(CONF_UPSTREAM_PORT, DEFAULT_UPSTREAM_PORT)
+                    ),
+                    CONF_DNS_SERVER: current.get(CONF_DNS_SERVER, DEFAULT_DNS_SERVER),
+                    CONF_STALE_TIMEOUT: int(user_input[CONF_STALE_TIMEOUT]),
+                }
+                return await self._async_finish(cleaned, is_local_only=True)
+
+        return self.async_show_form(
+            step_id="local_only",
+            data_schema=_build_local_schema(user_input or current),
+            errors=errors,
+        )
+
+    async def async_step_proxy(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Configure proxy mode (forward to upstream while monitoring and controlling locally)."""
+        errors: dict[str, str] = {}
+        current = self._current_config()
+
+        if user_input is not None:
+            errors = _validate_proxy_input(user_input)
             if not errors:
                 cleaned = {
                     CONF_LISTEN_HOST: user_input[CONF_LISTEN_HOST].strip(),
                     CONF_SERVER_PORT: int(user_input[CONF_SERVER_PORT]),
                     CONF_ROBOT_PORT: int(user_input[CONF_ROBOT_PORT]),
                     CONF_ROBOT_IP: user_input.get(CONF_ROBOT_IP, "").strip(),
-                    CONF_FORWARD_ENABLED: bool(user_input[CONF_FORWARD_ENABLED]),
-                    CONF_UPSTREAM_HOST: user_input.get(CONF_UPSTREAM_HOST, "").strip(),
+                    CONF_FORWARD_ENABLED: True,
+                    CONF_UPSTREAM_HOST: user_input[CONF_UPSTREAM_HOST].strip(),
                     CONF_UPSTREAM_PORT: int(user_input[CONF_UPSTREAM_PORT]),
                     CONF_DNS_SERVER: user_input[CONF_DNS_SERVER].strip(),
                     CONF_STALE_TIMEOUT: int(user_input[CONF_STALE_TIMEOUT]),
                 }
-                unique_id = (
-                    f"{cleaned[CONF_LISTEN_HOST]}:{cleaned[CONF_SERVER_PORT]}"
-                )
-                await self.async_set_unique_id(unique_id)
-                self._abort_if_unique_id_configured()
-
-                title = f"Litter-Robot Proxy (UDP {cleaned[CONF_SERVER_PORT]})"
-                return self.async_create_entry(title=title, data=cleaned)
+                return await self._async_finish(cleaned, is_local_only=False)
 
         return self.async_show_form(
-            step_id="user",
-            data_schema=_build_user_schema(user_input or {}),
-            errors=errors,
-        )
-
-    @staticmethod
-    @callback
-    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
-        """Return the options flow handler."""
-        return LitterRobotLocalOptionsFlow()
-
-
-class LitterRobotLocalOptionsFlow(OptionsFlow):
-    """Handle options for Litter-Robot Local."""
-
-    async def async_step_init(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Manage the integration options."""
-        errors: dict[str, str] = {}
-        current = {**self.config_entry.data, **self.config_entry.options}
-
-        if user_input is not None:
-            errors = _validate_user_input(user_input, validate_bind=False)
-            if not errors:
-                cleaned = {
-                    CONF_ROBOT_IP: user_input.get(CONF_ROBOT_IP, "").strip(),
-                    CONF_FORWARD_ENABLED: bool(user_input[CONF_FORWARD_ENABLED]),
-                    CONF_UPSTREAM_HOST: user_input.get(CONF_UPSTREAM_HOST, "").strip(),
-                    CONF_UPSTREAM_PORT: int(user_input[CONF_UPSTREAM_PORT]),
-                    CONF_DNS_SERVER: user_input[CONF_DNS_SERVER].strip(),
-                    CONF_STALE_TIMEOUT: int(user_input[CONF_STALE_TIMEOUT]),
-                }
-                return self.async_create_entry(title="", data=cleaned)
-
-        return self.async_show_form(
-            step_id="init",
-            data_schema=_build_options_schema(user_input or current),
+            step_id="proxy",
+            data_schema=_build_proxy_schema(user_input or current),
             errors=errors,
         )

@@ -166,7 +166,7 @@ class LitterRobotProxy:
         return self._devices[device_id]
 
     async def async_start(self) -> None:
-        """Bind both UDP sockets, pre-warm upstream DNS, and start staleness watchdog."""
+        """Bind UDP socket(s), optionally pre-warm upstream DNS, and start staleness watchdog."""
         if self._running:
             return
 
@@ -177,29 +177,38 @@ class LitterRobotProxy:
             lambda: _UdpHandlerProtocol("server", self._handle_from_robot),
             local_addr=(self.listen_host, self.server_port),
         )
-        try:
-            robot_transport, _ = await loop.create_datagram_endpoint(
-                lambda: _UdpHandlerProtocol("robot", self._handle_from_server),
-                local_addr=(self.listen_host, self.robot_port),
-            )
-        except Exception:
-            server_transport.close()
-            raise
+
+        robot_transport: asyncio.DatagramTransport | None = None
+        if self.forward_enabled:
+            try:
+                robot_transport, _ = await loop.create_datagram_endpoint(
+                    lambda: _UdpHandlerProtocol("robot", self._handle_from_server),
+                    local_addr=(self.listen_host, self.robot_port),
+                )
+            except Exception:
+                server_transport.close()
+                raise
 
         self._server_transport = server_transport
         self._robot_transport = robot_transport
         self._running = True
 
-        _LOGGER.info(
-            "Litter-Robot proxy listening on %s:%s (from robot) and %s:%s (from upstream)",
-            self.listen_host,
-            self.bound_server_port,
-            self.listen_host,
-            self.bound_robot_port,
-        )
-
-        if self.forward_enabled and self.upstream_host:
-            self._spawn_task(self._async_warm_dns())
+        if self.forward_enabled:
+            _LOGGER.info(
+                "Litter-Robot 3 proxy listening on %s:%s (from robot) and %s:%s (from upstream)",
+                self.listen_host,
+                self.bound_server_port,
+                self.listen_host,
+                self.bound_robot_port,
+            )
+            if self.upstream_host:
+                self._spawn_task(self._async_warm_dns())
+        else:
+            _LOGGER.info(
+                "Litter-Robot 3 local-only server listening on %s:%s (upstream forwarding disabled)",
+                self.listen_host,
+                self.bound_server_port,
+            )
 
         if self.stale_timeout > 0:
             self._watchdog_task = loop.create_task(self._async_staleness_watchdog())

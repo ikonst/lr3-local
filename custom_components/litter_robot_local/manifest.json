@@ -1,6 +1,6 @@
 {
   "domain": "litter_robot_local",
-  "name": "Litter-Robot Local",
+  "name": "Litter-Robot 3 Local",
   "codeowners": ["@ikonst"],
   "config_flow": true,
   "documentation": "https://github.com/ikonst/lr3-local",
@@ -8,5 +8,5 @@
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/ikonst/lr3-local/issues",
   "requirements": [],
-  "version": "0.2.2"
+  "version": "0.3.0"
 }

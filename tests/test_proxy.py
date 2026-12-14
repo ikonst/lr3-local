@@ -142,8 +142,8 @@ def test_proxy_end_to_end_bidirectional_forwarding_and_state() -> None:
     asyncio.run(_run())
 
 
-def test_proxy_explicit_robot_ip_and_disabled_forwarding() -> None:
-    """Verify explicit robot_ip forwarding before first robot packet, and forward_enabled=False."""
+def test_proxy_explicit_robot_ip_before_first_robot_packet() -> None:
+    """Verify explicit robot_ip allows forwarding upstream packets before first robot heartbeat."""
 
     async def _run() -> None:
         loop = asyncio.get_running_loop()
@@ -165,7 +165,7 @@ def test_proxy_explicit_robot_ip_and_disabled_forwarding() -> None:
             robot_ip="127.0.0.1",
             upstream_host="127.0.0.1",
             upstream_port=upstream_port,
-            forward_enabled=False,
+            forward_enabled=True,
             stale_timeout=0,
         )
 
@@ -183,12 +183,14 @@ def test_proxy_explicit_robot_ip_and_disabled_forwarding() -> None:
             relayed, _ = await asyncio.wait_for(robot_proto.received.get(), timeout=2.0)
             assert relayed == cmd
 
-            # Robot sends status packet with forward_enabled=False -> parsed, NOT forwarded
-            status = b">LR3,5c3f312af824b9,H,AC,BR,W3,NL1,SM0,PL1,CS00E3,0002,12345679"
+            # Robot sends status packet -> parsed and forwarded
+            status = b">LR3,5c3f312af824b9,H,AC,BR,W3,NL1,SM0,PL1,CS00E3,0002,12345679\r\n"
             robot_transport.sendto(status, ("127.0.0.1", proxy.bound_server_port))
-            await asyncio.sleep(0.05)
+            forwarded, _ = await asyncio.wait_for(
+                upstream_proto.received.get(), timeout=2.0
+            )
+            assert forwarded == status
 
-            assert upstream_proto.received.empty()
             state = proxy.devices["5c3f312af824b9"]
             assert state.status_key == "bonnet_removed"
             assert state.bonnet_removed is True
@@ -382,8 +384,8 @@ def test_proxy_local_command_injection_ack_matching_and_nok_resync() -> None:
     asyncio.run(_run())
 
 
-def test_proxy_offline_mode_sends_local_aok_to_robot() -> None:
-    """When forward_enabled=False, proxy locally replies AOK,<device_id> to robot status packets."""
+def test_proxy_local_only_mode_single_socket_aok_and_commands() -> None:
+    """In local-only mode, bind only server_port, reply AOK with CRLF, and inject commands locally."""
 
     async def _run() -> None:
         loop = asyncio.get_running_loop()
@@ -401,12 +403,37 @@ def test_proxy_offline_mode_sends_local_aok_to_robot() -> None:
         try:
             await proxy.async_start()
             assert proxy.bound_server_port is not None
+            assert proxy.bound_robot_port is None
 
-            status = b">LR3,5c3f312af824b9,H,AC,Rdy,W7,NL0,SM0,PL0,CS00E3,0001,12345678"
+            # 1. Status packet receives exact CRLF-terminated AOK
+            status = b">LR3,d33b2de2d4b3e0,H,AC,Rdy,W7,NL1,SM0,PL0,CS00CE,98E1,BC5B20FC\r\n"
             robot_transport.sendto(status, ("127.0.0.1", proxy.bound_server_port))
-
             ack, _ = await asyncio.wait_for(robot_proto.received.get(), timeout=2.0)
-            assert ack == b"AOK,5c3f312af824b9"
+            assert ack == b"AOK,d33b2de2d4b3e0\r\n"
+
+            # 2. Y-code packet also receives exact CRLF-terminated AOK
+            y_pkt = b">LR3,d33b2de2d4b3e0,H,Y123,98E1,12345678\r\n"
+            robot_transport.sendto(y_pkt, ("127.0.0.1", proxy.bound_server_port))
+            ack2, _ = await asyncio.wait_for(robot_proto.received.get(), timeout=2.0)
+            assert ack2 == b"AOK,d33b2de2d4b3e0\r\n"
+
+            # 3. Local command works in local-only mode and robot AOK is not re-ACKed
+            send_task = asyncio.create_task(
+                proxy.async_send_command("d33b2de2d4b3e0", "N0", timeout=2.0, retries=1)
+            )
+            cmd_frame, _ = await asyncio.wait_for(robot_proto.received.get(), timeout=2.0)
+            assert cmd_frame == b"<N0,LR3,d33b2de2d4b3e0,98E1,604664D4"
+
+            robot_transport.sendto(
+                b"AOK,d33b2de2d4b3e0,1,98E1,5985D678",
+                ("127.0.0.1", proxy.bound_server_port),
+            )
+            assert await send_task is True
+            assert proxy.devices["d33b2de2d4b3e0"].nightlight is False
+
+            # Robot's own AOK must NOT trigger another AOK from our local server
+            await asyncio.sleep(0.05)
+            assert robot_proto.received.empty()
         finally:
             await proxy.async_stop()
             robot_transport.close()

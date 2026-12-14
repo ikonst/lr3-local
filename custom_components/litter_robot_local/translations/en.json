@@ -2,14 +2,39 @@
   "config": {
     "step": {
       "user": {
-        "title": "Litter-Robot Local UDP Proxy",
-        "description": "Configure the local UDP proxy ports and upstream forwarding settings. Upstream DNS queries are sent directly to the configured DNS server (default 8.8.8.8) to bypass local DNS overrides.",
+        "title": "Litter-Robot 3 Local",
+        "description": "Choose how Home Assistant should handle Litter-Robot 3 traffic.",
+        "menu_options": {
+          "local_only": "Local-only (no cloud forwarding)",
+          "proxy": "Proxy (forward to Whisker cloud & control locally)"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Litter-Robot 3 Local",
+        "description": "Current mode: {current_mode}. Choose the mode to configure.",
+        "menu_options": {
+          "local_only": "Local-only (no cloud forwarding)",
+          "proxy": "Proxy (forward to Whisker cloud & control locally)"
+        }
+      },
+      "local_only": {
+        "title": "Local-only Mode",
+        "description": "Home Assistant handles all Litter-Robot 3 communication locally and acknowledges packets directly without contacting the Whisker cloud.",
+        "data": {
+          "listen_host": "Listen IP address",
+          "server_port": "Local UDP port (receives from robot)",
+          "robot_ip": "Litter-Robot IP address (optional, auto-detected if blank)",
+          "stale_timeout": "Offline timeout in seconds (0 to disable)"
+        }
+      },
+      "proxy": {
+        "title": "Proxy Mode (Forward to Upstream)",
+        "description": "Home Assistant forwards traffic to the Whisker cloud server while monitoring status and allowing local commands. Upstream DNS queries are sent directly to the configured DNS server (default 8.8.8.8) to bypass local DNS overrides.",
         "data": {
           "listen_host": "Listen IP address",
           "server_port": "Local server port (receives from robot)",
           "robot_port": "Local robot port (receives from upstream)",
           "robot_ip": "Litter-Robot IP address (optional, auto-detected if blank)",
-          "forward_enabled": "Forward traffic to upstream server",
           "upstream_host": "Upstream server hostname or IP",
           "upstream_port": "Upstream server UDP port",
           "dns_server": "External DNS server for upstream lookup",
@@ -20,29 +45,11 @@
     "error": {
       "invalid_ip": "Must be a valid IPv4 address.",
       "same_port": "Local server port and local robot port must be different.",
-      "missing_upstream": "Upstream server hostname or IP is required when forwarding is enabled."
+      "missing_upstream": "Upstream server hostname or IP is required."
     },
     "abort": {
-      "already_configured": "A Litter-Robot proxy is already configured for this listen address and port."
-    }
-  },
-  "options": {
-    "step": {
-      "init": {
-        "title": "Litter-Robot Local Options",
-        "data": {
-          "robot_ip": "Litter-Robot IP address (optional, auto-detected if blank)",
-          "forward_enabled": "Forward traffic to upstream server",
-          "upstream_host": "Upstream server hostname or IP",
-          "upstream_port": "Upstream server UDP port",
-          "dns_server": "External DNS server for upstream lookup",
-          "stale_timeout": "Offline timeout in seconds (0 to disable)"
-        }
-      }
-    },
-    "error": {
-      "invalid_ip": "Must be a valid IPv4 address.",
-      "missing_upstream": "Upstream server hostname or IP is required when forwarding is enabled."
+      "already_configured": "A Litter-Robot 3 Local instance is already configured for this listen address and port.",
+      "reconfigure_successful": "Configuration updated and integration reloaded."
     }
   },
   "entity": {
